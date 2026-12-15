@@ -15,6 +15,10 @@ import '@/app/dashboard/dashboard.css';
 import CustomPortfolioTemplate from '@/portfolios/CustomPortfolioTemplate';
 import SecondPortfolioTemplate from '@/portfolios/page';
 import ThirdPortfolioTemplate from '@/portfolios/ThirdPortfolioTemplate';
+import NeonTerminalTemplate from '@/portfolios/NeonTerminalTemplate';
+import MonoFullstackTemplate from '@/portfolios/MonoFullstackTemplate';
+import PixelStudioTemplate from '@/portfolios/PixelStudioTemplate';
+import { exportTemplateHtml } from '@/portfolios/shared';
 
 interface PortfolioTemplateOption {
   id: string;
@@ -25,7 +29,23 @@ interface PortfolioTemplateOption {
   badge: string;
   tags: string[];
   component: React.ComponentType<{ data: any }>;
+  /** Carries its own CSS, so the download is rendered from the component itself. */
+  selfContained?: boolean;
 }
+
+// Resume data uses start_date/end_date; never invent dates that are not there.
+const formatPeriod = (e: any): string => {
+  // "2023-06" or "2023-06-01" -> "Jun 2023"; anything already readable is kept.
+  const pretty = (d: string) => {
+    const m = /^(\d{4})-(\d{2})/.exec(d);
+    return m && Number(m[2]) >= 1 && Number(m[2]) <= 12
+      ? `${new Date(2000, Number(m[2]) - 1).toLocaleString('en', { month: 'short' })} ${m[1]}`
+      : d;
+  };
+  const start = e.start_date || e.start || '';
+  const end = e.end_date || e.end || (start ? 'Present' : '');
+  return [start, end].filter(Boolean).map(d => pretty(String(d))).join(' - ');
+};
 
 export default function PortfolioTemplatesPage() {
   const [mounted, setMounted] = useState<boolean>(false);
@@ -42,6 +62,7 @@ export default function PortfolioTemplatesPage() {
     bio: '',
     location: '',
     email: '',
+    linkedinUrl: '',
     targetRole: 'Software Engineer',
     skills: ['TypeScript', 'React', 'Next.js', 'Node.js', 'Express', 'PostgreSQL'],
     repos: [] as Array<{
@@ -91,6 +112,39 @@ export default function PortfolioTemplatesPage() {
       badge: 'Featured Template 3',
       tags: ['Canvas Particles', 'Mouse Tracker', 'Progress Bars', 'Dark Glassmorphism'],
       component: ThirdPortfolioTemplate
+    },
+    {
+      id: 'neon-terminal',
+      title: 'Neon Terminal',
+      author: 'nitiai',
+      repo: 'neon-terminal',
+      description: 'Black and lime developer portfolio with a code-window hero, wireframe globe, skill cards grouped from your resume, project cards and a career timeline.',
+      badge: 'New',
+      tags: ['Terminal', 'Neon Lime', 'Code Window', 'Timeline'],
+      component: NeonTerminalTemplate,
+      selfContained: true
+    },
+    {
+      id: 'mono-fullstack',
+      title: 'Mono Full-stack',
+      author: 'nitiai',
+      repo: 'mono-fullstack',
+      description: 'Monochrome layout led by your role in oversized Fira Code, with a swipeable project carousel, bento skill cards and a work table that inverts on hover.',
+      badge: 'New',
+      tags: ['Monochrome', 'Fira Code', 'Project Carousel', 'Bento Skills'],
+      component: MonoFullstackTemplate,
+      selfContained: true
+    },
+    {
+      id: 'pixel-studio',
+      title: 'Pixel Studio',
+      author: 'nitiai',
+      repo: 'pixel-studio',
+      description: 'Software-studio look with pixel type, wireframe cubes, dotted dividers and black-and-white posters generated for each of your projects.',
+      badge: 'New',
+      tags: ['Pixel Type', 'Wireframe Cubes', 'Generated Posters', 'Black & White'],
+      component: PixelStudioTemplate,
+      selfContained: true
     }
   ];
 
@@ -130,6 +184,7 @@ export default function PortfolioTemplatesPage() {
             name: r.extracted_name || prev.name,
             email: r.extracted_email || prev.email,
             location: r.extracted_location || prev.location,
+            linkedinUrl: r.linkedin_url || prev.linkedinUrl,
             targetRole: r.professional_title || prev.targetRole,
             bio: r.professional_summary || prev.bio,
             skills: r.technical_skills && r.technical_skills.length > 0 ? r.technical_skills : prev.skills,
@@ -145,7 +200,7 @@ export default function PortfolioTemplatesPage() {
             experiences: r.experience && r.experience.length > 0 ? r.experience.map((e: any) => ({
               role: e.title || e.role || 'Software Engineer',
               company: e.company || 'Tech Company',
-              period: `${e.start || '2023'} - ${e.end || 'Present'}`,
+              period: formatPeriod(e),
               desc: e.description || 'Engineered software solutions and full stack features.'
             })) : prev.experiences
           }));
@@ -176,7 +231,7 @@ export default function PortfolioTemplatesPage() {
                 experiences: r.experience && r.experience.length > 0 ? r.experience.map((e: any) => ({
                   role: e.title || 'Software Engineer',
                   company: e.company || 'Tech Company',
-                  period: `${e.start || '2023'} - ${e.end || 'Present'}`,
+                  period: formatPeriod(e),
                   desc: e.description || 'Engineered software features.'
                 })) : prev.experiences
               }));
@@ -225,8 +280,11 @@ export default function PortfolioTemplatesPage() {
     setDownloadedTemplateId(tmplId);
 
     let htmlContent = '';
+    const template = templatesList.find(t => t.id === tmplId);
 
-    if (tmplId === 'custom-cyber-glass') {
+    if (template?.selfContained) {
+      htmlContent = exportTemplateHtml(template.component, candidateData);
+    } else if (tmplId === 'custom-cyber-glass') {
       // Template 01 - Cyber-Glass Theme
       htmlContent = `<!DOCTYPE html>
 <html lang="en">
