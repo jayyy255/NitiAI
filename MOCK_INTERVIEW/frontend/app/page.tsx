@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toaster } from "@/components/ui/toaster";
+import { saveRoomSetup } from "@/lib/room-session";
 import { Stepper, StepItem } from "@/components/ui/Stepper";
 
 export default function Dashboard() {
@@ -72,14 +73,7 @@ export default function Dashboard() {
             headers: token ? { Authorization: `Bearer ${token}` } : {},
           });
         } catch (e) {
-          console.warn("Auth token resume fetch failed, falling back to latest stored resume.");
-        }
-
-        if (!res || !res.ok) {
-          res = await fetch(`${mainServerUrl}/api/resume/latest`, {
-            credentials: 'include',
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          });
+          console.warn("Could not load your resume:", e);
         }
 
         if (res && res.ok) {
@@ -165,10 +159,10 @@ export default function Dashboard() {
   };
 
   const handleCreateRoom = () => {
-    const roomId = Math.random().toString(36).substring(2, 9).toUpperCase();
-    const configQuery = encodeURIComponent(JSON.stringify(config));
-    const targetUrl = `/interview/${roomId}?username=${encodeURIComponent(username)}&config=${configQuery}`;
-    router.push(targetUrl);
+    const roomId = Array.from(crypto.getRandomValues(new Uint8Array(7)), (b) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
+    // Kept in this tab, not in the link: the settings include resume details.
+    saveRoomSetup(roomId, { name: username.trim(), config });
+    router.push(`/interview/${roomId}`);
   };
 
   const handleJoinRoom = async () => {
@@ -194,7 +188,8 @@ export default function Dashboard() {
     try {
       const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'}/api/rooms/${cleanedRoomId}`);
       if (res.ok) {
-        router.push(`/interview/${cleanedRoomId}?username=${encodeURIComponent(username)}`);
+        saveRoomSetup(cleanedRoomId, { name: username.trim() });
+        router.push(`/interview/${cleanedRoomId}`);
       } else {
         toaster.create({
           title: "Room Not Found",
@@ -204,6 +199,7 @@ export default function Dashboard() {
       }
     } catch (error) {
       console.error("Error checking room:", error);
+      toaster.create({ title: "Server Unavailable", description: "Could not reach the interview server. Please try again.", type: "error" });
     }
   };
 
@@ -341,6 +337,23 @@ export default function Dashboard() {
                     ))}
                   </div>
                 </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label className="text-slate-900 font-medium text-xs uppercase tracking-wider block">
+                  People
+                </Label>
+                <Select value={String(config.capacity)} onValueChange={(v) => setConfig({ ...config, capacity: Number(v) })}>
+                  <SelectTrigger className="h-12 bg-white border-slate-200 rounded-xl text-xs font-normal text-slate-900">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="1">Just me</SelectItem>
+                    <SelectItem value="2">Up to 2</SelectItem>
+                    <SelectItem value="3">Up to 3</SelectItem>
+                    <SelectItem value="5">Up to 5</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div className="space-y-2">

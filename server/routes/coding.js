@@ -2,7 +2,9 @@ const express = require("express");
 const router = express.Router();
 const sarvamService = require("../services/sarvamService");
 const pool = require("../config/dbConfig");
-const { optionalAuth } = require("../middleware/auth");
+const { authenticateToken, optionalAuth } = require("../middleware/auth");
+const { generateProblems } = require("../services/problemService");
+const { codingHelp } = require("../services/llmText");
 
 /**
  * @route POST /api/coding/generate
@@ -48,102 +50,30 @@ Summary: ${r.professional_summary || ''}
             console.warn("DB user profile lookup for coding generator skipped:", dbErr.message);
         }
 
-        const prompt = `You are a technical interview problem setter specializing in famous LeetCode algorithmic and systems challenges.
-
-CANDIDATE PROFILE:
-${candidateProfile}
-
-REQUEST PARAMETERS:
-- Domain: ${domain}
-- Topic: ${topic}
-- Target Difficulty: ${difficulty}
-
-INSTRUCTIONS:
-Generate 2 famous LeetCode-style coding questions for the topic "${topic}" (${domain} domain) matching difficulty "${difficulty}".
-Each question MUST align with the candidate's proficiency level and tech stack.
-
-For each problem provide:
-1. title: Clear LeetCode-style title (e.g. "LeetCode 146 - LRU Cache", "LeetCode 3 - Longest Substring")
-2. description: Full problem description with technical constraints and input/output parameters.
-3. difficulty: "${difficulty}"
-4. example: An object with { "input": "...", "output": "..." }
-5. testCases: Array of at least 3 test case objects { "input": "...", "output": "..." }
-6. boilerplates: Object containing complete starter function templates for "javascript", "python", and "cpp".
-
-RESPONSE FORMAT:
-Return ONLY valid JSON (no markdown block, no extra text):
-{
-  "questions": [
-    {
-      "title": "...",
-      "description": "...",
-      "difficulty": "${difficulty}",
-      "example": { "input": "...", "output": "..." },
-      "testCases": [
-        { "input": "...", "output": "..." },
-        { "input": "...", "output": "..." },
-        { "input": "...", "output": "..." }
-      ],
-      "boilerplates": {
-        "javascript": "function solution(...) {\n  // Write code here\n};",
-        "python": "def solution(...):\n    pass",
-        "cpp": "class Solution {\npublic:\n    vector<int> solution(...) {\n        return {};\n    }\n};"
-      }
-    }
-  ]
-}`;
-
-        const rawOutput = await sarvamService.generateCompletion(prompt, { temperature: 0.2 });
-        let cleanJson = rawOutput.replace(/```json\n?|\n?```/g, '').trim();
-        const firstBrace = cleanJson.indexOf('{');
-        const lastBrace = cleanJson.lastIndexOf('}');
-        if (firstBrace !== -1 && lastBrace !== -1) {
-            cleanJson = cleanJson.substring(firstBrace, lastBrace + 1);
-        }
-
-        const parsed = JSON.parse(cleanJson);
-        if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
-            return res.json(parsed);
-        }
-
-        throw new Error("Invalid questions structure returned by AI");
-    } catch (error) {
-        console.error("Error generating coding questions via Sarvam AI:", error.message);
-        res.json({
-            questions: [
-                {
-                    title: "LeetCode 146 - LRU Cache",
-                    description: "Design a data structure that follows the constraints of a Least Recently Used (LRU) cache. Implement get(key) and put(key, value) in O(1) time complexity.",
-                    difficulty: "Medium",
-                    example: { input: "capacity = 2, actions = ['put(1,1)', 'put(2,2)', 'get(1)']", output: "[null, null, 1]" },
-                    testCases: [
-                        { input: "2, ['put(1,1)', 'put(2,2)', 'get(1)']", output: "[null, null, 1]" },
-                        { input: "1, ['put(1,1)', 'put(2,2)', 'get(1)', 'get(2)']", output: "[null, null, -1, 2]" }
-                    ],
-                    boilerplates: {
-                        javascript: "function LRUCache(capacity) {\n  // Write your LRU Cache implementation\n};",
-                        python: "class LRUCache:\n    def __init__(self, capacity: int):\n        pass",
-                        cpp: "class LRUCache {\npublic:\n    LRUCache(int capacity) {}\n};"
-                    }
-                },
-                {
-                    title: "LeetCode 3 - Longest Substring Without Repeating Characters",
-                    description: "Given a string s, find the length of the longest substring without repeating characters.",
-                    difficulty: "Medium",
-                    example: { input: "s = \"abcabcbb\"", output: "3" },
-                    testCases: [
-                        { input: "abcabcbb", output: "3" },
-                        { input: "bbbbb", output: "1" },
-                        { input: "pwwkew", output: "3" }
-                    ],
-                    boilerplates: {
-                        javascript: "function lengthOfLongestSubstring(s) {\n  // Write code here\n};",
-                        python: "def lengthOfLongestSubstring(s: str) -> int:\n    pass",
-                        cpp: "int lengthOfLongestSubstring(string s) {\n    return 0;\n}"
-                    }
-                }
-            ]
+        const topics = { "Full-Stack": "backend and API logic", "System Architecture": "caching, queues or rate limiting" };
+        const questions = await generateProblems({
+            count: 2,
+            difficulty,
+            topic: topic && topic !== "General" ? topic : topics[domain] || "data structures and algorithms",
+            profile: candidateProfile,
+            executionUrl: process.env.EXECUTION_API_URL || "http://localhost:2000/api/v2/execute",
         });
+        res.json({ questions });
+    } catch (error) {
+        console.error("Error generating coding questions:", error.message);
+        res.status(500).json({ error: "Could not load coding problems. Please try again." });
+    }
+});
+
+/**
+ * @route POST /api/coding/assist
+ * @desc Hints (or, with mode "reveal", the solution) for a coding problem
+ */
+router.post("/assist", authenticateToken, async (req, res) => {
+    try {
+        res.json({ reply: await codingHelp(req.body || {}) });
+    } catch (err) {
+        res.status(err.status || 503).json({ error: err.status ? err.message : "The assistant is busy right now. Please try again in a moment." });
     }
 });
 

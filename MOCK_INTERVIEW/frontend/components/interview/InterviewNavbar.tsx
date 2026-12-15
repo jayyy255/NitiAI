@@ -2,21 +2,21 @@
 
 import React from 'react';
 import { Timer, Hash, LogOut } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 
 interface InterviewNavbarProps {
   roomId: string;
   phase: string;
-  timeRemaining: number;
+  timeRemaining: number | null;
   isDarkMode?: boolean;
+  onLeave: () => void;
 }
 
-const InterviewNavbar = ({ roomId, phase, timeRemaining, isDarkMode }: InterviewNavbarProps) => {
-  const router = useRouter();
+const InterviewNavbar = ({ roomId, phase, timeRemaining, isDarkMode, onLeave }: InterviewNavbarProps) => {
+  const ending = timeRemaining !== null && timeRemaining <= 60;
 
   return (
-    <nav className={`flex justify-between items-center px-8 py-3.5 border-b sticky top-0 z-50 font-sans transition-colors ${
+    <nav className={`flex justify-between items-center px-4 sm:px-8 py-3.5 border-b sticky top-0 z-50 font-sans transition-colors ${
       isDarkMode 
         ? 'border-slate-800 bg-slate-950 text-white' 
         : 'border-slate-200 bg-white text-slate-900'
@@ -42,17 +42,17 @@ const InterviewNavbar = ({ roomId, phase, timeRemaining, isDarkMode }: Interview
       </div>
 
       <div className="flex items-center gap-4">
-        <div className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border font-mono ${
+        {timeRemaining !== null && <div role="timer" className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border font-mono ${ending ? 'text-red-600 ' : ''}${
           isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
         }`}>
           <Timer className="w-4 h-4 text-orange-500" />
           <span className="text-sm font-semibold tracking-tight">
             {Math.floor(timeRemaining / 60)}:{(timeRemaining % 60).toString().padStart(2, '0')}
           </span>
-        </div>
+        </div>}
 
         <Button 
-          onClick={() => router.push('/')}
+          onClick={onLeave}
           variant="outline"
           className={`h-9 font-medium text-xs rounded-xl ${
             isDarkMode 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
+import { inviteLink, RoomState } from '@/lib/room-session';
 import { 
   UserCheck, 
   Users,
@@ -9,20 +10,18 @@ import {
   CheckCircle2
 } from 'lucide-react';
 
-interface Participant {
-  id: string;
-  name: string;
-  isReady: boolean;
-}
-
-const Lobby = ({ roomId, participants, onReady }: { roomId: string, participants: Participant[], onReady: (status: boolean) => void }) => {
-  const [isReady, setIsReady] = useState(false);
+const Lobby = ({ room, meId, onReady }: { room: RoomState, meId: string, onReady: (status: boolean) => void }) => {
+  const { participants } = room;
+  const isReady = Boolean(participants.find(p => p.id === meId)?.isReady);
   const readyCount = participants.filter(p => p.isReady).length;
+  const [copied, setCopied] = useState(false);
+  const { dsaCount, rounds, seconds } = room.config;
+  const alone = participants.length === 1 && room.config.capacity > 1;
 
-  const toggleReady = () => {
-    const nextStatus = !isReady;
-    setIsReady(nextStatus);
-    onReady(nextStatus);
+  const copyLink = async () => {
+    const link = inviteLink(room.id);
+    try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    catch { window.prompt('Copy this link:', link); }
   };
 
   return (
@@ -33,7 +32,7 @@ const Lobby = ({ roomId, participants, onReady }: { roomId: string, participants
         <div className="flex items-center justify-between border-b border-slate-100 pb-6">
           <div className="space-y-1">
             <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Session Lobby</h1>
-            <p className="text-xs text-slate-500 font-normal">Wait for participants to signal ready before launching.</p>
+            <p className="text-xs text-slate-500 font-normal">The interview starts once everyone here is ready.</p>
           </div>
 
           <div className="flex items-center gap-2 bg-slate-50 px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700">
@@ -52,28 +51,28 @@ const Lobby = ({ roomId, participants, onReady }: { roomId: string, participants
               <div className="space-y-5 text-slate-600 text-xs font-normal leading-relaxed">
                 <div className="flex items-start gap-3.5">
                   <div className="w-6 h-6 rounded-lg bg-slate-900 shrink-0 flex items-center justify-center text-white text-xs font-semibold">1</div>
-                  <p>The timer begins immediately upon entering the coding arena. Solve the problems systematically.</p>
+                  <p>You get {Math.round(seconds / 60)} minutes in total. Everyone shares one clock, and it starts when the questions are ready.</p>
                 </div>
                 <div className="flex items-start gap-3.5">
                   <div className="w-6 h-6 rounded-lg bg-slate-900 shrink-0 flex items-center justify-center text-white text-xs font-semibold">2</div>
-                  <p>Following coding, Sarvam AI will evaluate your approach through verbal viva questions.</p>
+                  <p>{dsaCount > 0 && `${dsaCount} coding ${dsaCount === 1 ? 'problem' : 'problems'}, the same for everyone, each in your own private editor. `}{rounds.length > 0 && `${dsaCount > 0 ? 'Then' : 'You have'} a spoken round: ${rounds.join(', ')}.`}</p>
                 </div>
                 <div className="flex items-start gap-3.5">
                   <div className="w-6 h-6 rounded-lg bg-slate-900 shrink-0 flex items-center justify-center text-white text-xs font-semibold">3</div>
-                  <p>Ensure your microphone is active. Verbal explanations count towards your overall score.</p>
+                  <p>Work at your own pace. When you submit, only you move on. Refreshing the page brings you back to the same place.</p>
                 </div>
               </div>
             </div>
 
             <button
-              onClick={toggleReady}
+              onClick={() => onReady(!isReady)}
               className={`w-full py-4 rounded-xl font-medium text-sm transition-colors ${
                 isReady 
                 ? 'bg-slate-900 text-white' 
                 : 'bg-orange-500 hover:bg-orange-600 text-white'
               }`}
             >
-              {isReady ? 'Ready (Waiting for Others...)' : 'Signal Ready'}
+              {isReady ? 'Ready. Waiting for others (tap to undo)' : alone ? 'Start on my own' : 'I\u2019m ready'}
             </button>
           </div>
 
@@ -83,7 +82,7 @@ const Lobby = ({ roomId, participants, onReady }: { roomId: string, participants
               <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-100">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900 flex items-center gap-2">
                   <Users className="w-4 h-4 text-orange-500" />
-                  Room Members ({participants.length})
+                  Room Members ({participants.length} of {room.config.capacity})
                 </h3>
               </div>
               
@@ -95,8 +94,8 @@ const Lobby = ({ roomId, participants, onReady }: { roomId: string, participants
                         {p.name[0]?.toUpperCase()}
                       </div>
                       <div className="flex flex-col">
-                        <span className="font-medium text-xs text-slate-900">{p.name}</span>
-                        <span className="text-[10px] text-slate-400 font-normal">{p.isReady ? 'Ready' : 'In Lobby'}</span>
+                        <span className="font-medium text-xs text-slate-900">{p.name}{p.id === meId ? ' (you)' : ''}</span>
+                        <span className="text-xs text-slate-500 font-normal">{!p.connected ? 'Reconnecting...' : p.isReady ? 'Ready' : 'Not ready yet'}</span>
                       </div>
                     </div>
                     {p.isReady ? (
@@ -112,24 +111,20 @@ const Lobby = ({ roomId, participants, onReady }: { roomId: string, participants
             {/* Invite Links */}
             <div className="pt-6 border-t border-slate-100 space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Invite Participants</h3>
+              <p className="text-xs text-slate-500">Share the link or the room code <span className="font-mono font-semibold text-slate-900">{room.id}</span>. Friends enter their own name.</p>
               <div className="flex gap-3">
                 <button 
-                  onClick={() => {
-                    navigator.clipboard.writeText(window.location.href);
-                    const btn = document.getElementById('copy-btn-text');
-                    if (btn) btn.innerText = 'Copied!';
-                    setTimeout(() => { if (btn) btn.innerText = 'Copy Link'; }, 2000);
-                  }}
+                  onClick={copyLink}
                   className="flex-1 py-2.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl font-medium text-xs text-slate-700 transition-colors flex items-center justify-center gap-2"
                 >
                   <Copy size={14} className="text-slate-400" />
-                  <span id="copy-btn-text">Copy Link</span>
+                  <span>{copied ? 'Copied!' : 'Copy Link'}</span>
                 </button>
                 <button 
                   onClick={() => {
-                    const url = encodeURIComponent(window.location.href);
+                    const url = encodeURIComponent(inviteLink(room.id));
                     const text = encodeURIComponent("Join my mock interview room on Niti AI:");
-                    window.open(`https://wa.me/?text=${text}%20${url}`, '_blank');
+                    window.open(`https://wa.me/?text=${text}%20${url}`, '_blank', 'noopener');
                   }}
                   className="flex-1 py-2.5 px-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl font-medium text-xs text-slate-700 transition-colors flex items-center justify-center gap-2"
                 >

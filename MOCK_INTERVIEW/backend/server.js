@@ -61,67 +61,68 @@ app.use('/api/github', (req, res) => {
     res.redirect(targetUrl);
 });
 
-// Socket.io initialization
-const { init, rooms } = require('./socket');
+// Shared interview rooms (see socket/index.js)
+const { init, rooms, recordHelp, findPlayer, publicRoom } = require('./socket');
+const { buildReport } = require('./services/reportService');
 init(io);
 
-// Check if room exists
 app.get('/api/rooms/:roomId', (req, res) => {
-    const { roomId } = req.params;
-    console.log(`Checking existence for room: ${roomId}. Available rooms:`, Array.from(rooms.keys()));
-    if (rooms.has(roomId)) {
-        res.json({ exists: true });
-    } else {
-        res.status(404).json({ exists: false, message: 'Room not found' });
-    }
+    const room = rooms.get(String(req.params.roomId).toUpperCase());
+    if (!room) return res.status(404).json({ exists: false, message: 'Room not found' });
+    res.json({ exists: true, started: Boolean(room.startedAt), full: room.players.size >= room.config.capacity });
 });
 
-// Get all available rooms
+// Rooms that can still be joined from the lobby.
 app.get('/api/rooms', (req, res) => {
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const availableRooms = Array.from(rooms.values()).map(room => ({
-        roomId: room.id,
-        link: `${frontendUrl}/interview/${room.id}`,
-        hostCandidateName: room.participants.length > 0 ? room.participants[0].name : "Waiting for Host...",
-        participantCount: room.participants.length,
-        status: room.status
-    }));
-    res.json(availableRooms);
+    const site = (process.env.INTERVIEW_FRONTEND_URL || 'http://localhost:3001').replace(/\/$/, '');
+    res.json(Array.from(rooms.values())
+        .map((room) => ({ room, people: Array.from(room.players.values()).filter((p) => p.socketId) }))
+        .filter(({ room, people }) => !room.startedAt && people.length && room.players.size < room.config.capacity)
+        .map(({ room, people }) => ({
+            roomId: room.id, link: `${site}/interview/${room.id}`, hostCandidateName: people[0].name,
+            participantCount: people.length, capacity: room.config.capacity, status: 'lobby',
+        })));
 });
 
-// Generate detailed evaluation report
-app.post('/api/evaluate/detailed', async (req, res) => {
-    const { participantData } = req.body;
+// A participant's own results. The private player id comes in a header so it stays out of logs.
+app.get('/api/rooms/:roomId/results', (req, res) => {
+    const found = findPlayer(req.params.roomId, req.get('x-player-id'));
+    if (!found) return res.status(404).json({ error: 'These results are no longer available.' });
+    if (found.player.stage !== 'results') return res.status(409).json({ error: 'You have not finished yet.' });
+    res.json({ name: found.player.name, id: found.player.id, score: found.score, room: publicRoom(found.room) });
+});
 
-    if (!participantData) {
-        return res.status(400).json({ error: 'Participant data is required' });
-    }
-
+app.post('/api/rooms/:roomId/report', async (req, res) => {
+    const found = findPlayer(req.params.roomId, req.get('x-player-id'));
+    if (!found || found.player.stage !== 'results') return res.status(404).json({ error: 'These results are no longer available.' });
+    const { player } = found;
     try {
-        const DetailedEvaluationService = require('./services/detailedEvaluator');
-        const evaluator = new DetailedEvaluationService();
-
-        const detailedReport = await evaluator.generateDetailedReport(participantData);
-        const formattedReport = evaluator.formatEvaluationReport(detailedReport);
-
-        res.json({
-            success: true,
-            evaluation: detailedReport,
-            formatted: formattedReport
-        });
-    } catch (error) {
-        console.error('Detailed evaluation error:', error);
-        res.status(500).json({
-            error: 'Failed to generate detailed evaluation',
-            message: error.message
-        });
+        // Built once per person; repeated requests share the same work.
+        player.report = player.report || buildReport(found);
+        res.json({ report: await player.report });
+    } catch (err) {
+        player.report = null;
+        console.warn('Report failed:', err.message);
+        res.status(503).json({ error: 'Written feedback is unavailable right now. Your scores are not affected.' });
     }
 });
 
-// Proxy Code Execution Endpoint (With Sarvam AI LLM Fallback)
+// Hints and solutions for the coding round
+const { codingHelp } = require('./services/llmText');
+app.post('/api/assistant', async (req, res) => {
+    const { roomId, playerId, ...question } = req.body || {};
+    try {
+        const reply = await codingHelp(question);
+        if (roomId && playerId) recordHelp(roomId, playerId, question.mode);
+        res.json({ reply });
+    } catch (err) {
+        res.status(err.status || 503).json({ error: err.status ? err.message : 'The assistant is busy right now. Please try again in a moment.' });
+    }
+});
+
 // Code execution + grading (Piston). Same contract as the main server's /api/execute:
 // { success, engine, results: [{passed, input, expected, actual, stdout, error?}], output, compilerOutput, error? }
-const { gradeSubmission } = require('./services/codeGrader');
+const { gradeSubmission, ExecutionUnavailableError } = require('./services/codeGrader');
 
 async function aiEstimateCode({ code, language, testCases, problemTitle }) {
     const sarvam = require('./services/sarvamService');
@@ -158,7 +159,7 @@ Return ONLY JSON: {"results":[{"input":"...","expected":"...","actual":"<predict
 }
 
 app.post('/api/execute', async (req, res) => {
-    const { language, code, testCases, problemTitle } = req.body || {};
+    const { language, code, testCases, problemTitle, functionName, anyOrder } = req.body || {};
     if (!language || !code) {
         return res.status(400).json({ error: 'Language and code are required' });
     }
@@ -166,8 +167,12 @@ app.post('/api/execute', async (req, res) => {
 
     if (executionUrl) {
         try {
-            return res.json(await gradeSubmission({ code, language, testCases, executionUrl }));
+            return res.json(await gradeSubmission({ code, language, testCases, functionName, anyOrder: anyOrder === true, executionUrl }));
         } catch (error) {
+            if (!(error instanceof ExecutionUnavailableError)) {
+                console.error('Grader error:', error);
+                return res.status(500).json({ success: false, engine: 'unavailable', error: 'The grader hit an unexpected error. Your code was not judged.', results: [] });
+            }
             console.warn('Code execution service unreachable:', error.message);
         }
     }

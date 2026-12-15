@@ -32,7 +32,8 @@ import { useLanguageEval } from '../../hooks/use-language-eval';
 
 interface VoiceArenaProps {
   questions?: any[];
-  onFinish?: () => void;
+  /** Everything the candidate said, with the 0-10 score of each answer when it could be evaluated. */
+  onFinish?: (answers: Array<{ round: string; question: string; text: string; score: number | null }>) => void;
 }
 
 const SUPPORTED_LANGUAGES = [
@@ -63,7 +64,7 @@ const roundIcons: Record<string, any> = {
 const VoiceArena = ({ questions = [], onFinish }: VoiceArenaProps) => {
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [transcript, setTranscript] = useState<{ role: 'ai' | 'user', text: string, evalScores?: any }[]>([]);
+  const [transcript, setTranscript] = useState<{ role: 'ai' | 'user', text: string, evalScores?: any, round?: string, question?: string }[]>([]);
   const [isListening, setIsListening] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState("en-IN");
   const [userInputText, setUserInputText] = useState("");
@@ -149,7 +150,7 @@ const VoiceArena = ({ questions = [], onFinish }: VoiceArenaProps) => {
     });
 
     // Add candidate message to transcript
-    const userMsg = { role: 'user' as const, text: candidateText };
+    const userMsg = { role: 'user' as const, text: candidateText, round: activeRound, question: latestAiSpeechText };
     setTranscript(prev => [...prev, userMsg]);
 
     try {
@@ -446,7 +447,10 @@ const VoiceArena = ({ questions = [], onFinish }: VoiceArenaProps) => {
       try { recognitionRef.current.stop(); } catch (e) {}
     }
     if (onFinish) {
-      onFinish();
+      onFinish(transcript.filter((m) => m.role === 'user').map((m) => {
+        const total = m.evalScores?.totalScore; // four criteria, 10 points each
+        return { round: m.round || activeRound, question: m.question || '', text: m.text, score: typeof total === 'number' ? total / 4 : null };
+      }));
     }
   };
 

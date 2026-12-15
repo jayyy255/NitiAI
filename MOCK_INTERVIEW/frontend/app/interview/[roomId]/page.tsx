@@ -1,254 +1,137 @@
 "use client";
 
-import React, { useState, useEffect, use, useRef } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
-import { io } from 'socket.io-client';
+import React, { useCallback, useEffect, useRef, useState, use } from 'react';
+import Link from 'next/link';
+import { io, Socket } from 'socket.io-client';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import InterviewNavbar from '@/components/interview/InterviewNavbar';
 import Lobby from '@/components/interview/Lobby';
 import CodingArena from '@/components/interview/CodingArena';
 import VoiceArena from '@/components/interview/VoiceArena';
+import RoomProgress from '@/components/interview/RoomProgress';
+import ResultsView from '@/components/interview/ResultsView';
 import InterviewLoadingScreen from '@/components/interview/InterviewLoadingScreen';
-import { generateInterviewContent, InterviewContent } from '@/lib/ai-generator';
-import { toaster } from '@/components/ui/toaster';
-import { Brain } from 'lucide-react';
+import { getPlayerId, loadRoomSetup, saveRoomSetup, Me, RoomState } from '@/lib/room-session';
 
 const SOCKET_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
 
 export default function InterviewPage({ params: paramsPromise }: { params: Promise<{ roomId: string }> }) {
-  const params = use(paramsPromise);
-  const searchParams = useSearchParams();
-  const router = useRouter();
-  const roomId = params.roomId;
-  const username = searchParams.get('username') || `Candidate_${Math.floor(Math.random() * 1000)}`;
-
-  const [socket, setSocket] = useState<any>(null);
-  const [phase, setPhase] = useState<'lobby' | 'coding' | 'voice' | 'results'>('lobby');
-  const [participants, setParticipants] = useState<any[]>([]);
-  const [timeRemaining, setTimeRemaining] = useState(1800); // 30 mins
-  const [content, setContent] = useState<InterviewContent | null>(null);
+  const roomId = use(paramsPromise).roomId.toUpperCase();
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [askName, setAskName] = useState(false);
+  const [name, setName] = useState('');
+  const [joinError, setJoinError] = useState<{ code: string; error: string } | null>(null);
+  const [online, setOnline] = useState(false);
+  const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
   const [isDarkMode, setIsDarkMode] = useState(false);
-  const [isGeneratingState, setIsGeneratingState] = useState(false);
-  const generatingRef = useRef(false);
+  const socketRef = useRef<Socket | null>(null);
+  const endsAt = useRef<number | null>(null);
+
+  const receiveRoom = useCallback((next: RoomState) => {
+    setRoom(next);
+    endsAt.current = next.secondsLeft === null ? null : Date.now() + next.secondsLeft * 1000;
+    setTimeRemaining(next.secondsLeft);
+  }, []);
+
+  const join = useCallback((username: string) => {
+    const socket = socketRef.current;
+    if (!socket) return;
+    socket.emit('join-room', { roomId, username, playerId: getPlayerId(roomId), config: loadRoomSetup(roomId)?.config }, (res: any) => {
+      if (res.ok) {
+        // Remember only the name from here on, so a refresh can never re-create an ended room.
+        saveRoomSetup(roomId, { name: res.you.name });
+        setJoinError(null); setAskName(false); setMe(res.you); receiveRoom(res.room);
+      } else if (res.code === 'name') setAskName(true);
+      else setJoinError(res);
+    });
+  }, [roomId, receiveRoom]);
 
   useEffect(() => {
-    const newSocket = io(SOCKET_URL);
-    setSocket(newSocket);
-
-    const configStr = searchParams.get('config');
-    let initialConfig = null;
-    try {
-      initialConfig = configStr ? JSON.parse(decodeURIComponent(configStr)) : null;
-    } catch (err) {
-      console.error("Error parsing config from URL:", err);
-    }
-
-    newSocket.emit('join-room', { roomId, username, config: initialConfig });
-    console.log("Joined room:", { roomId, username, hasConfig: !!initialConfig });
-
-    newSocket.on('room-update', (room: any) => {
-      console.log("Room Update received:", room);
-      setParticipants(room.participants);
-      setPhase(room.status);
-      
-      if (room.config && room.config.duration) {
-        let totalSeconds = 1800; // Default 30m
-        if (room.config.duration === 'auto') {
-          const dsaTime = (room.config.includeDSA !== false ? (room.config.dsaCount || 1) : 0) * 15;
-          const voiceTime = (room.config.vivaCount || 2) * 5;
-          totalSeconds = (dsaTime + voiceTime) * 60;
-        } else {
-          totalSeconds = parseInt(room.config.duration) * 60;
-        }
-        setTimeRemaining(totalSeconds);
-      }
-
-      if (room.content) {
-        console.log("Content found in room, updating state.");
-        setContent(room.content);
-      } else if (room.config && initialConfig && !generatingRef.current) {
-        console.log("Conditions met for creator generation. Starting AI trigger...");
-        triggerGeneration(newSocket, room.config);
-      } else {
-        console.log("Generation conditions not met:", { 
-          hasRoomConfig: !!room.config, 
-          difficulty: room.config?.difficulty,
-          isCreator: !!initialConfig, 
-          isAlreadyGenerating: generatingRef.current 
-        });
-      }
-    });
-
-    newSocket.on('start-interview', (room) => {
-      setParticipants(room.participants);
-      setPhase(room.status);
-    });
-
-    return () => {
-      newSocket.disconnect();
-    };
-  }, [roomId]);
+    const socket = io(SOCKET_URL);
+    socketRef.current = socket;
+    // Also runs after a dropped connection, which puts us back where we were.
+    socket.on('connect', () => { setOnline(true); join(loadRoomSetup(roomId)?.name || ''); });
+    socket.on('disconnect', () => setOnline(false));
+    socket.on('room-update', receiveRoom);
+    socket.on('you', setMe);
+    socket.on('replaced', () => { setJoinError({ code: 'replaced', error: 'You opened this interview in another tab. Continue there.' }); socket.disconnect(); });
+    return () => { socket.disconnect(); };
+  }, [roomId, join, receiveRoom]);
 
   useEffect(() => {
-    if (phase === 'coding' && content && timeRemaining > 0) {
-      const timer = setInterval(() => setTimeRemaining(t => t - 1), 1000);
-      return () => clearInterval(timer);
-    }
-  }, [phase, content, timeRemaining]);
+    const timer = setInterval(() => {
+      if (endsAt.current !== null) setTimeRemaining(Math.max(0, Math.round((endsAt.current - Date.now()) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const triggerGeneration = async (socketInstance: any, config: any) => {
-    if (generatingRef.current) {
-        console.log("Generation already in progress, skipping trigger.");
-        return;
-    }
-    
-    generatingRef.current = true;
-    setIsGeneratingState(true);
-    console.log(">>> AI Generation START:", { config, roomId });
-    
-    toaster.create({
-      title: "Generating Level...",
-      description: "AI is crafting your custom interview challenges.",
-      type: "info"
-    });
+  const send = useCallback((event: string, data: object = {}) => new Promise<any>((resolve) => {
+    const socket = socketRef.current;
+    if (!socket?.connected) return resolve({ ok: false, error: 'You are offline. Your work is kept; try again once you reconnect.' });
+    socket.timeout(60000).emit(event, data, (err: Error | null, res: any) => resolve(err ? { ok: false, error: 'The server did not answer. Please try again.' } : res));
+  }), []);
 
-    try {
-      console.log("Calling generateInterviewContent...");
-      const generatedContent = await generateInterviewContent({
-        difficulty: config.difficulty || 'Medium',
-        dsaCount: (config.includeDSA !== false) ? (config.dsaCount || 1) : 0,
-        vivaCount: config.vivaCount || 2,
-        type: config.type || 'technical',
-        rounds: config.rounds || ['technical', 'behavioral', 'cultural'],
-        resumeContext: config.resumeText || config.resumeContext || ''
-      });
-      
-      console.log("AI returned content successfully:", generatedContent);
-      
-      setContent(generatedContent);
-      socketInstance.emit('update-room-content', { roomId, content: generatedContent });
-      console.log("Content synced via socket.");
-      
-      toaster.create({
-        title: "Challenges Ready!",
-        description: "Your custom interview has been generated.",
-        type: "success"
-      });
-    } catch (error: any) {
-      console.error("!!! Generation Failed:", error);
-      
-      // FALLBACK CONTENT
-      console.log("Using fallback content due to error.");
-      const fallbackContent: InterviewContent = {
-        dsa: config.includeDSA !== false ? [{
-          title: "Two Sum",
-          description: "Given an array of integers nums and an integer target, return indices of the two numbers such that they add up to target.",
-          difficulty: "Easy",
-          example: { input: "nums = [2,7,11,15], target = 9", output: "[0,1]" },
-          testCases: [
-            { input: "nums = [2,7,11,15], target = 9", output: "[0,1]" },
-            { input: "nums = [3,2,4], target = 6", output: "[1,2]" }
-          ]
-        }] : [],
-        voice: [{
-          question: "Explain the time complexity of your solution.",
-          answer: "The time complexity is O(n) using a hash map.",
-          round: "technical"
-        }]
-      };
-      
-      setContent(fallbackContent);
-      socketInstance.emit('update-room-content', { roomId, content: fallbackContent });
-      console.log("Fallback content synced.");
+  const leave = async () => { await send('leave-room'); window.location.assign('/'); };
 
-      toaster.create({
-        title: "AI Timeout / Error",
-        description: "The AI is busy. Using standard mode instead.",
-        type: "error"
-      });
-    } finally {
-      console.log(">>> AI Generation FINISHED (Resetting state)");
-      generatingRef.current = false;
-      setIsGeneratingState(false);
-    }
-  };
+  if (joinError || askName) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-white p-6 font-sans text-slate-900">
+        <div className="w-full max-w-sm space-y-5">
+          {joinError ? (
+            <>
+              <h1 className="text-2xl font-semibold">{joinError.code === 'full' ? 'Room full' : joinError.code === 'replaced' ? 'Open elsewhere' : 'Can’t join this room'}</h1>
+              <p className="text-sm text-slate-600">{joinError.error}</p>
+              <Button asChild className="h-11 w-full rounded-xl bg-orange-600 text-white hover:bg-orange-700"><Link href="/">Set up a new interview</Link></Button>
+            </>
+          ) : (
+            <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); if (name.trim()) { saveRoomSetup(roomId, { name: name.trim() }); join(name.trim()); } }}>
+              <h1 className="text-2xl font-semibold">Join room {roomId}</h1>
+              <label className="block space-y-2 text-sm text-slate-600">
+                <span>Your name, as others will see it</span>
+                <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={40} className="h-12 rounded-xl" />
+              </label>
+              <Button type="submit" disabled={!name.trim()} className="h-11 w-full rounded-xl bg-orange-600 text-white hover:bg-orange-700">Join room</Button>
+            </form>
+          )}
+        </div>
+      </main>
+    );
+  }
+  if (!room || !me) return <InterviewLoadingScreen title="Joining the room" subtitle="Connecting you to the interview..." />;
 
-  const handleReady = (status: boolean) => {
-    if (socket) {
-      socket.emit('player-ready', { roomId, isReady: status });
-    }
-  };
-
+  const dark = isDarkMode && me.stage === 'coding';
   return (
-    <div className="min-h-screen bg-white">
-      <InterviewNavbar 
-        roomId={roomId} 
-        phase={phase} 
-        timeRemaining={timeRemaining} 
-        isDarkMode={isDarkMode && phase === 'coding'}
-      />
-      
-      <main className="animate-in fade-in duration-500">
-        {phase === 'lobby' && (
-           <Lobby 
-             roomId={roomId} 
-             participants={participants} 
-             onReady={handleReady} 
-           />
-        )}
-        {phase === 'coding' && content && (
-          <CodingArena 
-            problems={content.dsa} 
-            isDarkMode={isDarkMode} 
-            setIsDarkMode={setIsDarkMode} 
-            onFinishCoding={(finalCode) => {
-              console.log("Solution submitted:", finalCode);
-              const configStr = searchParams.get('config');
-              let cfg: any = null;
-              try { cfg = configStr ? JSON.parse(decodeURIComponent(configStr)) : null; } catch {}
-              const isCodingOnly = cfg?.type === 'coding' || (!cfg?.rounds || cfg.rounds.length === 0);
+    <div className="flex min-h-screen flex-col bg-white">
+      <InterviewNavbar roomId={roomId} phase={me.stage} timeRemaining={me.stage === 'coding' || me.stage === 'voice' ? timeRemaining : null} isDarkMode={dark} onLeave={leave} />
+      {!online && <p role="status" className="bg-amber-100 px-4 py-2 text-center text-xs font-medium text-amber-900">Connection lost. Reconnecting; your work is kept.</p>}
+      {(me.stage === 'coding' || me.stage === 'voice') && <RoomProgress room={room} meId={me.id} isDarkMode={dark} />}
 
-              if (isCodingOnly) {
-                if (socket) socket.emit('update-room-status', { roomId, status: 'results' });
-                setPhase('results');
-                router.push(`/interview/${roomId}/results`);
-              } else {
-                if (socket) socket.emit('update-room-status', { roomId, status: 'voice' });
-                setPhase('voice');
-              }
-            }}
+      <main className="flex min-h-0 flex-1 flex-col">
+        {me.stage === 'lobby' && <Lobby room={room} meId={me.id} onReady={(isReady) => send('player-ready', { isReady })} />}
+        {me.stage !== 'lobby' && me.stage !== 'results' && !me.content && (
+          room.contentError
+            ? <div className="m-auto space-y-4 p-8 text-center"><p className="text-sm text-slate-700">{room.contentError}</p><Button onClick={() => send('retry-content')} className="rounded-xl bg-orange-600 text-white hover:bg-orange-700">Try again</Button></div>
+            : <InterviewLoadingScreen title="Preparing your questions" subtitle="Each coding problem is checked before you see it. The clock starts when they are ready." />
+        )}
+        {me.stage === 'coding' && me.content && (
+          <CodingArena
+            key={me.questionIndex}
+            roomId={roomId}
+            problem={me.content.dsa[me.questionIndex]}
+            questionIndex={me.questionIndex}
+            questionCount={me.content.dsa.length}
+            draft={me.drafts[me.questionIndex]}
+            timeRemaining={timeRemaining}
+            isDarkMode={isDarkMode}
+            setIsDarkMode={setIsDarkMode}
+            onDraft={(language, code) => { send('save-draft', { questionIndex: me.questionIndex, language, code }); }}
+            onSubmit={(language, code, final) => send('submit-code', { questionIndex: me.questionIndex, language, code, final })}
           />
         )}
-        {phase === 'coding' && !content && (
-          <InterviewLoadingScreen 
-            title="Crafting Technical Challenges"
-            subtitle="Synthesizing custom DSA problems and test cases..."
-            onRetry={() => {
-              const configStr = searchParams.get('config');
-              const config = configStr ? JSON.parse(decodeURIComponent(configStr)) : null;
-              if (config && socket) triggerGeneration(socket, config);
-              else toaster.create({ title: "Retry Unavailable", description: "Config missing in URL.", type: "error" });
-            }}
-          />
-        )}
-        {phase === 'voice' && content && (
-          <VoiceArena 
-            questions={content.voice} 
-            onFinish={() => {
-              if (socket) {
-                socket.emit('update-room-status', { roomId, status: 'results' });
-              }
-              setPhase('results');
-              router.push(`/interview/${roomId}/results`);
-            }}
-          />
-        )}
-        {phase === 'voice' && !content && (
-          <InterviewLoadingScreen 
-            title="Preparing Sarvam Voice Arena"
-            subtitle="Configuring voice evaluation protocol & multilingual models..."
-          />
-        )}
+        {me.stage === 'voice' && me.content && <VoiceArena questions={me.content.voice} onFinish={(answers) => send('finish-voice', { answers })} />}
+        {me.stage === 'results' && <ResultsView roomId={roomId} room={room} meId={me.id} />}
       </main>
     </div>
   );

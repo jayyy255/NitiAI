@@ -19,7 +19,7 @@ The live application is accessible at: **[https://nitiai.vercel.app](https://nit
 *   **🌐 Portfolio Builder**: Generates stunning, downloadable personal portfolios.
 
 ### 2. Mock Interview Arena
-*   **💻 Coding Environment**: Real-time collaborative editor with live code execution.
+*   **💻 Coding Environment**: Private code editors with live execution and automatic grading. Up to 10 people can join a room and race on the same problem, with a live leaderboard.
 *   **🎙️ Voice Interactor**: AI-powered voice interviews for a hands-free, realistic experience (powered by Vapi).
 *   **📊 Performance Reports**: Detailed post-interview feedback on code quality, logic, and communication.
 *   **🔍 Resource Discovery**: Targeted YouTube resources based on your interview performance.
@@ -81,11 +81,14 @@ and the server's Node tests.
 Coding practice and the interview coding round run code on a self-hosted [Piston](https://github.com/engineer-man/piston)
 server. Both backends grade on the server (`server/services/codeGrader.js`, copied to `MOCK_INTERVIEW/backend/services/`):
 Python/JavaScript solutions are called once per test case and their return values compared with the expected output;
-C++ submissions need an `int main()` that reads the test input from stdin. If Piston is unreachable the result is an
+C++ works the same way for common types (numbers, strings, vectors); a submission with its own `int main()` gets the raw
+test input on stdin instead. Generated problems are only shown after a reference solution passes their tests; otherwise a
+verified one from `problemBank.js` is used. The shared files in `server/services` (`codeGrader`, `codeValues`,
+`problemService`, `problemBank`, `llmText`) must stay identical to the copies in `MOCK_INTERVIEW/backend/services`. If Piston is unreachable the result is an
 AI estimate, labelled `engine: "ai-estimate"`, never a fabricated pass.
 
 ```bash
-docker run -d --name piston --privileged -p 127.0.0.1:2000:2000 -v piston_packages:/piston/packages ghcr.io/engineer-man/piston
+docker run -d --name piston --privileged -e PISTON_OUTPUT_MAX_SIZE=1048576 -p 127.0.0.1:2000:2000 -v piston_packages:/piston/packages ghcr.io/engineer-man/piston
 curl -X POST localhost:2000/api/v2/packages -H "Content-Type: application/json" -d '{"language":"python","version":"3.10.0"}'
 # repeat for {"language":"node","version":"18.15.0"} and {"language":"gcc","version":"10.2.0"}
 ```

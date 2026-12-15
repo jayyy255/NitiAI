@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { gradeSubmission } = require("../services/codeGrader");
+const { gradeSubmission, ExecutionUnavailableError } = require("../services/codeGrader");
 
 const EXECUTION_API_URL = process.env.EXECUTION_API_URL || "http://localhost:2000/api/v2/execute";
 
@@ -42,15 +42,19 @@ Return ONLY JSON: {"results":[{"input":"...","expected":"...","actual":"<predict
 
 // POST /api/execute { code, language: python|javascript|cpp, testCases?: [{input, output}], problemTitle? }
 router.post("/", async (req, res) => {
-    const { code, language, testCases, problemTitle } = req.body || {};
+    const { code, language, testCases, problemTitle, functionName, anyOrder } = req.body || {};
     if (!code || !language) {
         return res.status(400).json({ error: "Code and language are required" });
     }
 
     try {
-        const result = await gradeSubmission({ code, language, testCases, executionUrl: EXECUTION_API_URL });
+        const result = await gradeSubmission({ code, language, testCases, functionName, anyOrder: anyOrder === true, executionUrl: EXECUTION_API_URL });
         return res.json(result);
     } catch (err) {
+        if (!(err instanceof ExecutionUnavailableError)) {
+            console.error("Grader error:", err);
+            return res.status(500).json({ success: false, engine: "unavailable", error: "The grader hit an unexpected error. Your code was not judged.", results: [] });
+        }
         console.warn("Code execution service unreachable:", err.message);
     }
 
