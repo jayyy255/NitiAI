@@ -26,10 +26,13 @@ router.post("/generate", optionalAuth, async (req, res) => {
                 if (userRes.rows.length > 0) userExtra = userRes.rows[0];
             }
 
-            const resumeRes = await pool.query(
-                `SELECT professional_title, technical_skills, professional_summary FROM resume_info ${userId ? 'WHERE user_id = $1' : ''} ORDER BY updated_at DESC LIMIT 1`,
-                userId ? [userId] : []
-            );
+            // Anonymous callers get a generic profile, never another user's resume.
+            const resumeRes = userId
+                ? await pool.query(
+                    `SELECT professional_title, technical_skills, professional_summary FROM resume_info WHERE user_id = $1`,
+                    [userId]
+                )
+                : { rows: [] };
 
             if (resumeRes.rows.length > 0) {
                 const r = resumeRes.rows[0];
