@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../config/dbConfig");
-const { authenticateToken, optionalAuth } = require("../middleware/auth");
+const { authenticateToken } = require("../middleware/auth");
 const multer = require("multer");
 const pdf = require("pdf-parse");
 const resumeService = require("./resumeParser");
@@ -303,48 +303,26 @@ router.get("/info", authenticateToken, async (req, res) => {
 
 /**
  * @route GET /api/resume/latest
- * @desc Get the most recently uploaded resume enriched with user level & roadmap
- * @access Public / OptionalAuth
+ * @desc Get the signed-in user's own resume enriched with user level & roadmap.
+ *       Must never fall back to another user's resume: it contains personal data.
+ * @access Private
  */
-router.get("/latest", optionalAuth, async (req, res) => {
+router.get("/latest", authenticateToken, async (req, res) => {
     try {
-        let result;
-        let targetUserId = req.user?.id;
-
-        if (targetUserId) {
-            result = await pool.query(
-                `SELECT extracted_name, extracted_email, extracted_phone, extracted_location,
-                        linkedin_url, portfolio_url, professional_title, years_of_experience,
-                        professional_summary, technical_skills, soft_skills,
-                        education, experience, projects, certifications,
-                        completeness_score, ats_score, strengths, improvement_areas,
-                        career_insights, user_id, uploaded_at, updated_at
-                 FROM resume_info WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1`,
-                [targetUserId]
-            );
-        }
-
-        if (!result || result.rows.length === 0) {
-            result = await pool.query(
-                `SELECT extracted_name, extracted_email, extracted_phone, extracted_location,
-                        linkedin_url, portfolio_url, professional_title, years_of_experience,
-                        professional_summary, technical_skills, soft_skills,
-                        education, experience, projects, certifications,
-                        completeness_score, ats_score, strengths, improvement_areas,
-                        career_insights, user_id, uploaded_at, updated_at
-                 FROM resume_info ORDER BY updated_at DESC LIMIT 1`
-            );
-            if (result.rows.length > 0) {
-                targetUserId = result.rows[0].user_id;
-            }
-        }
-
+        const result = await pool.query(
+            `SELECT extracted_name, extracted_email, extracted_phone, extracted_location,
+                    linkedin_url, portfolio_url, professional_title, years_of_experience,
+                    professional_summary, technical_skills, soft_skills,
+                    education, experience, projects, certifications,
+                    completeness_score, ats_score, strengths, improvement_areas,
+                    career_insights, user_id, uploaded_at, updated_at
+             FROM resume_info WHERE user_id = $1`,
+            [req.user.id]
+        );
         if (result.rows.length === 0) {
             return res.status(404).json({ error: "No resume found." });
         }
-
-        const enriched = await enrichWithUserProfileAndRoadmap(targetUserId, result.rows[0]);
-        res.json(enriched);
+        res.json(await enrichWithUserProfileAndRoadmap(req.user.id, result.rows[0]));
     } catch (error) {
         console.error("Error fetching latest resume:", error);
         res.status(500).json({ error: "Failed to fetch latest resume" });
