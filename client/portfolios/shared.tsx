@@ -120,6 +120,10 @@ export function splitRole(role: string): [string, string] {
 export const initials = (name: string) =>
   name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "ME"
 
+/** The person's own picture, or a neutral tile with their initials. Never somebody else's photo. */
+export const avatarOf = (data?: { avatarUrl?: string; name?: string }) =>
+  data?.avatarUrl || `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#334155"/><text x="50" y="52" fill="#f8fafc" font-family="sans-serif" font-size="38" text-anchor="middle" dominant-baseline="middle">${initials((data?.name || "").replace(/[<>&"']/g, ""))}</text></svg>`)}`
+
 // ---------------------------------------------------------------- carousel (works in React and in the export)
 
 /** Put on a [data-dir="1|-1"] button inside a [data-carousel] that contains a [data-track]. */

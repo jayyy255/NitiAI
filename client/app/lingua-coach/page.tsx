@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { DynamicNavbar } from "@/components/dynamic-navbar";
 import { ProtectedRoute } from "@/components/protected-route";
+import { authHeaders } from "@/lib/api";
 import {
   Sparkles,
   Mic,
@@ -192,7 +193,7 @@ export default function LinguaCoachPage() {
             if (base64Audio && audioBlob.size >= 1000) {
               const res = await fetch(`/api/language-eval/speech-to-text`, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...authHeaders() },
                 body: JSON.stringify({ audioBase64: base64Audio, languageCode: nativeLang })
               });
               const data = await res.json();
@@ -301,7 +302,7 @@ export default function LinguaCoachPage() {
       // 1. Run Async English Quality Evaluation
       const evalRes = await fetch(`${backendUrl}/api/language-eval/evaluate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           userAnswer: inputStr,
           questionContext: activePrompt,
@@ -314,7 +315,7 @@ export default function LinguaCoachPage() {
       // 2. Run Sarvam LinguaCraft Native Mentorship & Bridge
       const bridgeRes = await fetch(`${backendUrl}/api/language-eval/assist-bridge`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           nativeThought: inputStr,
           nativeLanguage: nativeLang,

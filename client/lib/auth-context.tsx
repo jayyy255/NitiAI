@@ -33,6 +33,16 @@ type AuthContextType = {
   refreshUser: () => Promise<void>
 }
 
+// Everything stored in the browser about the signed-in person. Cleared on logout and whenever a
+// different person signs in, so nobody sees the previous user's details on a shared computer.
+const PERSONAL_KEYS = ["token", "user", "isAuthenticated", "niti_dashboard_cache", "niti_resume_info_cache", "niti_skills_cache", "onboardingData", "profileData", "tailor_jd"]
+const OWNER_KEY = "niti_cache_owner"
+
+function clearPersonalData(keep: string[] = []) {
+  for (const key of PERSONAL_KEYS) if (!keep.includes(key)) localStorage.removeItem(key)
+  localStorage.removeItem(OWNER_KEY)
+}
+
 const AuthContext = React.createContext<AuthContextType | undefined>(undefined)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -53,6 +63,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (result.data?.user) {
         const apiUser = result.data.user
+        if (localStorage.getItem(OWNER_KEY) !== apiUser.id) {
+          clearPersonalData(["token", "user", "isAuthenticated", "tailor_jd"])
+          localStorage.setItem(OWNER_KEY, apiUser.id)
+        }
         setUserState({
           id: apiUser.id,
           name: apiUser.name || apiUser.username,
@@ -72,7 +86,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         })
       } else {
         // Token invalid or user not found
-        localStorage.removeItem("token")
+        clearPersonalData()
         setUserState(null)
       }
     } catch (e) {
@@ -90,9 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setUser = React.useCallback((user: User | null) => {
     setUserState(user)
-    if (!user) {
-      localStorage.removeItem("token")
-    }
+    if (!user) clearPersonalData()
   }, [])
 
   const logout = React.useCallback(async () => {
@@ -101,7 +113,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       console.error("Logout error:", e)
     }
-    localStorage.removeItem("token")
+    clearPersonalData()
     setUserState(null)
   }, [])
 

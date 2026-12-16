@@ -1,6 +1,5 @@
 "use client"
 
-import { useSearchParams } from "next/navigation"
 import { DynamicNavbar } from "@/components/dynamic-navbar"
 import { ProtectedRoute } from "@/components/protected-route"
 import { useAuth } from "@/lib/auth-context"
@@ -55,7 +54,7 @@ import {
 } from "lucide-react"
 import { useState, useEffect, useRef } from "react"
 import "@/app/dashboard/dashboard.css"
-import { getResumeInfo, uploadResume, ResumeInfo, updateProfile, getProfileData } from "@/lib/api"
+import { getResumeInfo, uploadResume, ResumeInfo, updateProfile, getProfileData, getGithubStatus, startGithubConnect, completeGithubConnect, disconnectGithub, getDeepAudit, period } from "@/lib/api"
 import { toaster } from "@/lib/toaster"
 import { Spinner } from "@/components/ui/spinner"
 
@@ -97,8 +96,6 @@ interface ProfileFormData {
 
 export default function ProfilePage() {
   const { user, refreshUser } = useAuth()
-  const searchParams = useSearchParams()
-  const urlUsername = searchParams.get('username')
   const [resumeInfo, setResumeInfo] = useState<ResumeInfo | null>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -203,57 +200,46 @@ export default function ProfilePage() {
     fetchApplications()
   }, [])
 
-  // Fetch GitHub projects
+  // GitHub: finish a connection that just came back from GitHub, then load the connected account's repositories
   useEffect(() => {
-    async function fetchGithub() {
-      try {
-        // Use URL username if present, otherwise fallback
-        const targetUsername = urlUsername || profileData.username || user?.username;
-        if (!targetUsername) return;
-        
-        const token = localStorage.getItem("token");
-        
-        const statusRes = await fetch(`${process.env.NEXT_PUBLIC_API_URL || ""}/api/github/check-status?username=${targetUsername}`);
-        if (statusRes.ok) {
-          const statusData = await statusRes.json();
-          if (statusData.isOAuthAuthorized || statusData.isAuthorized) {
-            setGithubConnected(true);
-            
-            // The actual GitHub username from the authorized token
-            const actualGithubUsername = statusData.profile?.login || targetUsername;
-            
-            // Fetch deep audit repos with README descriptions & private badges
-            try {
-              const auditRes = await fetch(`${process.env.NEXT_PUBLIC_API_URL || ""}/api/github/deep-audit?username=${actualGithubUsername}`);
-              if (auditRes.ok) {
-                const auditData = await auditRes.json();
-                if (auditData.success && auditData.audit && auditData.audit.repositories) {
-                  setGithubProjects(auditData.audit.repositories);
-                }
-              }
-            } catch (auditErr) {
-              console.warn("Deep audit fetch notice:", auditErr);
-              // Fallback to scan-results
-              const scanRes = await fetch(`${process.env.NEXT_PUBLIC_API_URL || ""}/api/github/scan-results?username=${actualGithubUsername}`, {
-                headers: { "Authorization": `Bearer ${token}` }
-              });
-              if (scanRes.ok) {
-                const scanData = await scanRes.json();
-                if (scanData.success && scanData.scanResult && scanData.scanResult.repos) {
-                  setGithubProjects(scanData.scanResult.repos);
-                }
-              }
-            }
-          } else {
-            setGithubConnected(false);
-          }
-        }
-      } catch (err) {
-        console.error("Failed to fetch github", err);
+    let live = true
+    async function loadGithub() {
+      const params = new URLSearchParams(window.location.search)
+      const [code, state, problem] = [params.get("githubCode"), params.get("githubState"), params.get("githubError")]
+      if (code || problem) window.history.replaceState(null, "", "/profile") // the code works once; keep it out of history
+      if (problem) toaster.create({ title: "GitHub not connected", description: problem === "cancelled" ? "You cancelled the request on GitHub." : "GitHub did not complete the request. Please try again.", type: "error" })
+      if (code && state) {
+        const done = await completeGithubConnect(code, state)
+        toaster.create(done.error
+          ? { title: "GitHub not connected", description: done.error, type: "error" }
+          : { title: "GitHub connected", type: "success" })
       }
+      const status = await getGithubStatus()
+      if (!live || !status.data) return
+      setGithubConnected(status.data.connected)
+      if (!status.data.connected) return
+      setIsScanningGithub(true)
+      const audit = await getDeepAudit()
+      if (!live) return
+      setIsScanningGithub(false)
+      if (audit.data?.audit?.repositories) setGithubProjects(audit.data.audit.repositories)
+      else toaster.create({ title: "Could not load repositories", description: audit.error, type: "error" })
     }
-    fetchGithub();
-  }, [profileData.username, user?.username, urlUsername]);
+    loadGithub()
+    return () => { live = false }
+  }, [])
+
+  const connectGithub = async () => {
+    const res = await startGithubConnect()
+    if (res.data?.url) window.location.href = res.data.url
+    else toaster.create({ title: "Could not connect GitHub", description: res.error, type: "error" })
+  }
+
+  const removeGithub = async () => {
+    const res = await disconnectGithub()
+    if (res.error) return void toaster.create({ title: "Could not disconnect", description: res.error, type: "error" })
+    setGithubConnected(false); setGithubProjects([])
+  }
 
   // Handle resume upload
   const handleResumeUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -732,7 +718,7 @@ export default function ProfilePage() {
                               <p className="text-primary/80 font-medium">{exp.company}</p>
                             </div>
                             <Badge variant="outline" className="w-fit whitespace-nowrap bg-background/50">
-                              {exp.start} - {exp.end}
+                              {period(exp)}
                             </Badge>
                           </div>
                           <p className="text-muted-foreground text-sm leading-relaxed">
@@ -789,20 +775,16 @@ export default function ProfilePage() {
                         <h3 className="text-xl font-semibold flex items-center gap-2">
                           <Globe className="w-5 h-5 text-primary" /> GitHub Portfolio
                         </h3>
-                        {!githubConnected && (
-                          <Button variant="outline" size="sm" asChild>
-                            <a href={`/api/github/auth/login?username=${profileData.username || user?.username || ''}`}>
-                              Connect GitHub
-                            </a>
-                          </Button>
-                        )}
+                        <Button variant="outline" size="sm" onClick={githubConnected ? removeGithub : connectGithub}>
+                          {githubConnected ? "Disconnect" : "Connect GitHub"}
+                        </Button>
                       </div>
                       
                       {isScanningGithub ? (
                         <Card className="p-8 border-dashed border-2 border-border/50 bg-transparent text-center">
                           <div className="flex flex-col items-center justify-center space-y-3">
                             <div className="size-8 border-4 border-primary/30 border-t-primary rounded-full animate-spin" />
-                            <p className="text-muted-foreground">Scanning and analyzing repositories with Sarvam AI...</p>
+                            <p className="text-muted-foreground">Loading your repositories...</p>
                           </div>
                         </Card>
                       ) : githubConnected && githubProjects.length > 0 ? (
@@ -862,11 +844,11 @@ export default function ProfilePage() {
                               </div>
                               <div>
                                 <h4 className="text-lg font-bold">{edu.institution}</h4>
-                                <p className="text-muted-foreground">{edu.degree} {edu.field && `in ${edu.field}`}</p>
+                                <p className="text-muted-foreground">{edu.degree} {(edu.field || edu.field_of_study) && `in ${edu.field || edu.field_of_study}`}</p>
                               </div>
                             </div>
                             <Badge variant="secondary" className="w-fit">
-                              {edu.year}
+                              {edu.year || edu.graduation_year}
                             </Badge>
                           </div>
                         </Card>

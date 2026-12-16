@@ -1,4 +1,5 @@
 const express = require("express");
+const githubService = require("../services/githubService");
 const router = express.Router();
 const pool = require("../config/dbConfig");
 const { authenticateToken } = require("../middleware/auth");
@@ -550,15 +551,7 @@ router.post("/match-analysis", authenticateToken, async (req, res) => {
         // Fetch GitHub Projects for context
         let githubProjectsText = "";
         try {
-            const userResult = await pool.query("SELECT username FROM users WHERE id = $1", [req.user.id]);
-            if (userResult.rows.length > 0 && userResult.rows[0].username) {
-                const username = userResult.rows[0].username;
-                const scanResult = await pool.query("SELECT scan_json FROM github_scans WHERE LOWER(username) = $1", [username.toLowerCase().trim()]);
-                if (scanResult.rows.length > 0 && scanResult.rows[0].scan_json) {
-                    const repos = scanResult.rows[0].scan_json.repos || [];
-                    githubProjectsText = repos.map(r => `${r.name}: ${r.description || ''} (Tools: ${(r.detected_tools||[]).join(', ')})`).join('\\n');
-                }
-            }
+            githubProjectsText = await githubService.projectsText(req.user.id);
         } catch (e) {
             console.warn("Failed to fetch github context", e);
         }
@@ -617,15 +610,7 @@ router.post("/tailor", authenticateToken, async (req, res) => {
         // Fetch GitHub Projects for context
         let githubProjectsText = "";
         try {
-            const userResult = await pool.query("SELECT username FROM users WHERE id = $1", [req.user.id]);
-            if (userResult.rows.length > 0 && userResult.rows[0].username) {
-                const username = userResult.rows[0].username;
-                const scanResult = await pool.query("SELECT scan_json FROM github_scans WHERE LOWER(username) = $1", [username.toLowerCase().trim()]);
-                if (scanResult.rows.length > 0 && scanResult.rows[0].scan_json) {
-                    const repos = scanResult.rows[0].scan_json.repos || [];
-                    githubProjectsText = repos.map(r => `${r.name}: ${r.description || ''} (Tools: ${(r.detected_tools||[]).join(', ')})`).join('\\n');
-                }
-            }
+            githubProjectsText = await githubService.projectsText(req.user.id);
         } catch (e) {
             console.warn("Failed to fetch github context", e);
         }
@@ -643,47 +628,20 @@ router.post("/tailor", authenticateToken, async (req, res) => {
             console.warn("Could not log training data", dbErr.message);
         }
 
-        // Save to DB so tailored changes persist
-        if (tailoredResult && tailoredResult.tailored_resume_data) {
-            const updatedData = tailoredResult.tailored_resume_data;
-            await pool.query(
-                `UPDATE resume_info SET 
-                 extracted_name = COALESCE($2, extracted_name),
-                 extracted_email = COALESCE($3, extracted_email),
-                 extracted_phone = COALESCE($4, extracted_phone),
-                 extracted_location = COALESCE($5, extracted_location),
-                 linkedin_url = COALESCE($6, linkedin_url),
-                 portfolio_url = COALESCE($7, portfolio_url),
-                 professional_title = COALESCE($8, professional_title),
-                 years_of_experience = COALESCE($9, years_of_experience),
-                 professional_summary = COALESCE($10, professional_summary),
-                 technical_skills = COALESCE($11::text[], technical_skills),
-                 soft_skills = COALESCE($12::text[], soft_skills),
-                 experience = COALESCE($13::jsonb, experience),
-                 education = COALESCE($14::jsonb, education),
-                 projects = COALESCE($15::jsonb, projects),
-                 certifications = COALESCE($16::text[], certifications),
-                 updated_at = now()
-                 WHERE user_id = $1`,
-                [
-                    req.user.id,
-                    updatedData.extracted_name || updatedData.name,
-                    updatedData.extracted_email || updatedData.email,
-                    updatedData.extracted_phone || updatedData.phone,
-                    updatedData.extracted_location || updatedData.location,
-                    updatedData.linkedin_url,
-                    updatedData.portfolio_url,
-                    updatedData.professional_title || updatedData.title,
-                    updatedData.years_of_experience,
-                    updatedData.professional_summary || updatedData.summary,
-                    updatedData.technical_skills,
-                    updatedData.soft_skills,
-                    updatedData.experience ? JSON.stringify(updatedData.experience) : null,
-                    updatedData.education ? JSON.stringify(updatedData.education) : null,
-                    updatedData.projects ? JSON.stringify(updatedData.projects) : null,
-                    updatedData.certifications
-                ]
-            );
+        // A tailored resume is a draft for one job: return it in the stored resume's shape, but never
+        // overwrite the user's own resume with it.
+        const t = tailoredResult && tailoredResult.tailored_resume_data;
+        if (t) {
+            const { name, email, phone, location, title, summary, ...rest } = t;
+            tailoredResult.tailored_resume_data = {
+                ...rest,
+                extracted_name: t.extracted_name || name,
+                extracted_email: t.extracted_email || email,
+                extracted_phone: t.extracted_phone || phone,
+                extracted_location: t.extracted_location || location,
+                professional_title: t.professional_title || title,
+                professional_summary: t.professional_summary || summary,
+            };
         }
 
         res.json(tailoredResult);
@@ -700,7 +658,7 @@ router.post("/tailor", authenticateToken, async (req, res) => {
  * @access Private
  */
 router.post("/update", authenticateToken, async (req, res) => {
-    const { currentData, instruction, template } = req.body;
+    const { currentData, instruction, template, save = true } = req.body; // save: false for a tailored draft
 
     if (!instruction) {
         return res.status(400).json({ error: "Instruction is required" });
@@ -711,7 +669,7 @@ router.post("/update", authenticateToken, async (req, res) => {
         const updatedData = await resumeService.updateResume(currentData, instruction, template);
         
         // Save to DB so changes persist
-        if (updatedData) {
+        if (updatedData && save !== false) {
             await pool.query(
                 `UPDATE resume_info SET 
                  extracted_name = COALESCE($2, extracted_name),

@@ -320,6 +320,7 @@ router.put("/tasks/:id/move", authenticateToken, async (req, res) => {
             );
 
             if (taskCheck.rows.length === 0) {
+                await client.query("ROLLBACK"); // never hand an open transaction back to the pool
                 return res.status(404).json({ error: "Task not found" });
             }
 
@@ -336,6 +337,7 @@ router.put("/tasks/:id/move", authenticateToken, async (req, res) => {
                 );
 
                 if (parseInt(depsResult.rows[0].blocked_count) > 0) {
+                    await client.query("ROLLBACK");
                     return res.status(400).json({
                         error: "Cannot start task: Prerequisites not completed"
                     });
@@ -383,12 +385,12 @@ router.put("/tasks/:id", authenticateToken, async (req, res) => {
     try {
         const result = await pool.query(
             `UPDATE roadmap_tasks t
-             SET title = COALESCE($1, title),
-                 description = COALESCE($2, description),
-                 priority = COALESCE($3, priority),
-                 deadline = COALESCE($4, deadline),
-                 notes = COALESCE($5, notes),
-                 actual_hours = COALESCE($6, actual_hours),
+             SET title = COALESCE($1, t.title),
+                 description = COALESCE($2, t.description),
+                 priority = COALESCE($3, t.priority),
+                 deadline = COALESCE($4, t.deadline),
+                 notes = COALESCE($5, t.notes),
+                 actual_hours = COALESCE($6, t.actual_hours),
                  updated_at = now()
              FROM career_roadmaps r
              WHERE t.roadmap_id = r.id AND t.id = $7 AND r.user_id = $8

@@ -5,267 +5,111 @@ const axios = require('axios');
 const pool = require('../config/dbConfig');
 const githubService = require('../services/githubService');
 const sarvamService = require('../services/sarvamService');
+const jwt = require('jsonwebtoken');
 const { authenticateToken } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rateLimit');
 
 const audioUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }
 });
 
+const clientUrl = () => (process.env.CLIENT_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+
 /**
- * 1. GET /api/github/check-status
- * Checks candidate username token status in DB or verifies public repository availability
+ * GET /api/github/auth/callback
+ * GitHub sends the browser here. Nothing is trusted or stored yet: the code goes on to the profile
+ * page, which finishes with POST /auth/complete as the signed-in user.
  */
+router.get('/auth/callback', (req, res) => {
+  const { code, state, error } = req.query;
+  const params = new URLSearchParams(code && state
+    ? { githubCode: String(code), githubState: String(state) }
+    : { githubError: error === 'access_denied' ? 'cancelled' : 'failed' });
+  res.redirect(`${clientUrl()}/profile?${params}`);
+});
+
+// Everything below acts for the signed-in user.
+router.use(authenticateToken, rateLimit({ max: 30 }));
+
+// Usernames and repository names end up in GitHub API addresses.
+router.use((req, res, next) => {
+  const given = [req.query.username, req.body?.username, req.body?.githubUsername].filter((v) => v !== undefined && v !== '');
+  if (given.some((v) => typeof v !== 'string' || !/^[a-z\d](?:[a-z\d-]{0,38})$/i.test(v.trim()))) {
+    return res.status(400).json({ success: false, error: 'That is not a valid GitHub username.' });
+  }
+  const repo = req.body?.repoName;
+  if (repo !== undefined && (typeof repo !== 'string' || !/^[\w.-]{1,100}$/.test(repo) || /^\.+$/.test(repo))) {
+    return res.status(400).json({ success: false, error: 'That is not a valid repository name.' });
+  }
+  next();
+});
+
+/** The requested username, or the connected account's. Its token is used only for the user's own account. */
+async function target(req, requested) {
+  const account = await githubService.getAccount(req.user.id);
+  const username = (requested || account?.username || '').trim();
+  if (!username) throw Object.assign(new Error('Connect your GitHub account first.'), { status: 409 });
+  return { username, token: await githubService.tokenFor(req.user.id, username) };
+}
+
+const fail = (res, error, label) => {
+  if (!error.status || error.status >= 500) console.error(`${label}:`, error.message);
+  res.status(error.status || 500).json({ success: false, error: error.status ? error.message : 'GitHub data could not be loaded. Please try again.' });
+};
+
+/** GET /api/github/check-status: is the signed-in user's own GitHub account connected? */
 router.get('/check-status', async (req, res) => {
   try {
-    let username = (req.query.username || '').trim();
-    if (!username || username.includes(' ')) {
-      return res.json({
-        success: true,
-        username: null,
-        tokenExists: false,
-        isAuthorized: false,
-        hasStoredScan: false
-      });
-    }
-
-    const status = await githubService.checkUserToken(username);
-    const existingScan = await githubService.getScanFromDb(username);
-
-    // Check if public user exists on GitHub
-    let publicProfile = null;
-    let publicRepoCount = 0;
-    try {
-      const userRes = await axios.get(`https://api.github.com/users/${username}`, {
-        headers: { 'User-Agent': 'NitiAI-Career-Studio' }
-      });
-      publicProfile = userRes.data;
-      publicRepoCount = userRes.data.public_repos || 0;
-    } catch (e) {
-      console.warn(`[GitHubCheck] Public user fetch warning for "${username}":`, e.message);
-    }
-
-    res.json({
-      success: true,
-      username: publicProfile ? publicProfile.login : username,
-      tokenExists: Boolean(status.exists),
-      tokenExpired: Boolean(status.expired),
-      isAuthorized: Boolean(status.hasValidToken || publicProfile),
-      isOAuthAuthorized: Boolean(status.hasValidToken),
-      profile: status.profile || publicProfile || null,
-      publicRepoCount,
-      hasStoredScan: Boolean(existingScan),
-      scanSummary: existingScan ? {
-        reposCount: existingScan.reposCount,
-        privateReposCount: existingScan.privateReposCount,
-        publicReposCount: existingScan.publicReposCount,
-        updatedAt: existingScan.updated_at
-      } : null
-    });
-  } catch (error) {
-    console.error('Check status error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
+    const account = await githubService.getAccount(req.user.id);
+    const valid = account ? (await githubService.validateToken(account.token)).valid : false;
+    const scan = valid ? await githubService.getScanFromDb(req.user.id, account.username) : null;
+    res.json({ success: true, connected: valid, expired: Boolean(account && !valid), username: account?.username || null, hasStoredScan: Boolean(scan) });
+  } catch (error) { fail(res, error, 'GitHub status'); }
 });
 
-/**
- * 2. POST /api/github/save-user-github
- * Saves user's GitHub username during login/signup/profile and checks authorization status
- */
-router.post('/save-user-github', async (req, res) => {
-  try {
-    const { githubUsername } = req.body;
-    if (!githubUsername || !githubUsername.trim()) {
-      return res.status(400).json({ success: false, error: 'GitHub username or profile link is required.' });
-    }
-
-    let parsed = githubUsername.trim();
-    if (parsed.startsWith('http://') || parsed.startsWith('https://')) {
-      try {
-        const url = new URL(parsed);
-        const parts = url.pathname.split('/').filter(Boolean);
-        if (parts.length > 0) parsed = parts[0];
-      } catch (e) {
-        const match = parsed.match(/github\.com\/([^\/]+)/i);
-        if (match) parsed = match[1];
-      }
-    }
-    parsed = parsed.replace(/^@/, '');
-
-    const status = await githubService.checkUserToken(parsed);
-    const authUrl = `/api/github/auth/login?username=${encodeURIComponent(parsed)}`;
-
-    res.json({
-      success: true,
-      githubUsername: parsed,
-      tokenExists: Boolean(status.exists),
-      isAuthorized: Boolean(status.hasValidToken),
-      authPromptRequired: !status.exists,
-      authUrl,
-      message: status.exists 
-        ? `OAuth Token verified in database for @${parsed}.` 
-        : `GitHub account @${parsed} saved. You can authorize OAuth to include private repos.`
-    });
-  } catch (error) {
-    console.error('Save user GitHub error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-/**
- * 3. GET /api/github/auth/login
- * Redirects candidate to GitHub OAuth Authorization page passing requested username state and prompt=consent
- */
-router.get('/auth/login', (req, res) => {
+/** POST /api/github/auth/start -> { url } of GitHub's consent page, tied to the signed-in user. */
+router.post('/auth/start', (req, res) => {
   const clientId = process.env.GITHUB_CLIENT_ID;
-  const redirectUri = process.env.GITHUB_REDIRECT_URI || 'http://localhost:5555/api/github/auth/callback';
-  let username = (req.query.username || '').trim();
-  if (username.includes(' ')) username = '';
-
-  if (!clientId) {
-    const clientUrl = process.env.CLIENT_URL || 'http://localhost:3000';
-    const targetUser = username || 'Indra55';
-    console.log(`[GitHubOAuth] GITHUB_CLIENT_ID not configured. Directing candidate @${targetUser} to public repo scan mode.`);
-    return res.redirect(`${clientUrl}/profile?githubConnected=true&username=${encodeURIComponent(targetUser)}`);
+  if (!clientId || !process.env.GITHUB_CLIENT_SECRET) {
+    return res.status(503).json({ success: false, error: 'GitHub connection is not set up on this server yet.' });
   }
-
-  let githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=repo,read:user&prompt=consent`;
-  
-  if (username) {
-    githubAuthUrl += `&state=${encodeURIComponent(username)}`;
-  }
-  
-  res.redirect(githubAuthUrl);
-});
-
-/**
- * 4. POST /api/github/logout
- * Resets local UI session without deleting stored candidate tokens from database
- */
-router.post('/logout', async (req, res) => {
-  res.json({
-    success: true,
-    message: 'Session reset successfully. Candidate tokens remain preserved in database.'
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: process.env.GITHUB_REDIRECT_URI || 'http://localhost:5555/api/github/auth/callback',
+    scope: 'repo read:user',
+    prompt: 'consent',
+    state: jwt.sign({ githubFor: req.user.id }, process.env.JWT_SECRET, { expiresIn: '10m' }),
   });
+  res.json({ success: true, url: `https://github.com/login/oauth/authorize?${params}` });
 });
 
-/**
- * 5. POST /api/github/reauthorize
- * Deletes candidate's previous OAuth token from DB ONLY on explicit re-authorization request
- */
-router.post('/reauthorize', async (req, res) => {
+/** POST /api/github/auth/complete { code, state }: links the account if this user started the request. */
+router.post('/auth/complete', async (req, res) => {
   try {
-    const { username } = req.body;
-    if (username) {
-      await githubService.deleteUserToken(username);
+    const { code, state } = req.body || {};
+    let startedBy = null;
+    try { startedBy = jwt.verify(String(state || ''), process.env.JWT_SECRET).githubFor; } catch { /* expired or forged */ }
+    if (!code || !startedBy || startedBy !== req.user.id) {
+      return res.status(400).json({ success: false, error: 'This GitHub request has expired or was started by someone else. Please connect again.' });
     }
-    const stateParam = username ? `?username=${encodeURIComponent(username)}&forceReauth=true` : '?forceReauth=true';
-    res.json({
-      success: true,
-      message: `Previous token cleared for ${username || 'user'}. Please complete re-authorization.`,
-      authUrl: `/api/github/auth/login${stateParam}`
-    });
-  } catch (error) {
-    console.error('Reauthorize error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
+    const { data } = await axios.post('https://github.com/login/oauth/access_token',
+      { client_id: process.env.GITHUB_CLIENT_ID, client_secret: process.env.GITHUB_CLIENT_SECRET, code: String(code) },
+      { headers: { Accept: 'application/json' }, timeout: 15000 });
+    const check = data.access_token ? await githubService.validateToken(data.access_token) : { valid: false };
+    if (!check.valid) return res.status(400).json({ success: false, error: 'GitHub did not accept the request. Please connect again.' });
+
+    await githubService.connectAccount(req.user.id, check.user.login, data.access_token);
+    res.json({ success: true, username: check.user.login });
+  } catch (error) { fail(res, error, 'GitHub connect'); }
 });
 
-/**
- * 6. GET /api/github/auth/callback
- * Handles OAuth callback code, exchanges code for access_token, pre-seeds user profile in DB
- */
-router.get('/auth/callback', async (req, res) => {
-  const { code, state } = req.query;
-  const clientId = process.env.GITHUB_CLIENT_ID;
-  const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:3000';
-
-  if (!code) {
-    return res.redirect(`${clientUrl}/profile?githubError=no_code`);
-  }
-
+/** POST /api/github/disconnect: forgets the user's own token and scans. */
+router.post('/disconnect', async (req, res) => {
   try {
-    console.log(`[GitHubOAuth] Exchanging temporary code for access token...`);
-    const tokenResponse = await axios.post(
-      'https://github.com/login/oauth/access_token',
-      {
-        client_id: clientId,
-        client_secret: clientSecret,
-        code
-      },
-      { headers: { Accept: 'application/json' } }
-    );
-
-    const accessToken = tokenResponse.data.access_token;
-    if (!accessToken) {
-      console.error('[GitHubOAuth] Token exchange response payload:', tokenResponse.data);
-      if (tokenResponse.data.error === 'bad_verification_code') {
-        const stateParam = state ? `?username=${encodeURIComponent(state)}&forceReauth=true` : '?forceReauth=true';
-        return res.redirect(`/api/github/auth/login${stateParam}`);
-      }
-      return res.redirect(`${clientUrl}/profile?githubError=token_failed`);
-    }
-
-    // Fetch authenticated user profile directly from GitHub API
-    const userResponse = await axios.get('https://api.github.com/user', {
-      headers: { Authorization: `token ${accessToken}`, 'User-Agent': 'NitiAI-Career-Studio' }
-    });
-
-    const ghUser = userResponse.data;
-    const authenticatedUsername = ghUser.login;
-    const targetUsername = authenticatedUsername;
-
-    // Save token persistently in PostgreSQL database & memory cache under handle
-    await githubService.setAccessToken(authenticatedUsername, accessToken);
-    if (state && state.toLowerCase() !== authenticatedUsername.toLowerCase()) {
-      await githubService.setAccessToken(state.toLowerCase().trim(), accessToken);
-    }
-
-    // PRE-SEED DATABASE: Insert or update pre-filled candidate profile in PostgreSQL DB
-    try {
-      if (pool) {
-        await pool.query(
-          `INSERT INTO users (username, name, email, location, password, onboarding_completed, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, true, NOW(), NOW())
-           ON CONFLICT (email) 
-           DO UPDATE SET username = EXCLUDED.username, name = COALESCE(users.name, EXCLUDED.name), location = COALESCE(users.location, EXCLUDED.location), updated_at = NOW()`,
-          [
-            targetUsername,
-            ghUser.name || targetUsername,
-            ghUser.email || `${targetUsername.toLowerCase()}@users.noreply.github.com`,
-            ghUser.location || 'Remote',
-            'OAUTH_USER_GITHUB'
-          ]
-        );
-        console.log(`[GitHubOAuth] Pre-seeded candidate user profile in PostgreSQL database for "${targetUsername}".`);
-      }
-    } catch (dbErr) {
-      console.warn(`[GitHubOAuth] DB pre-seeding notice:`, dbErr.message);
-    }
-
-    console.log(`[GitHubOAuth] Successfully stored token in DB for candidate: "@${targetUsername}" (Authenticated GitHub user: "@${authenticatedUsername}")`);
-
-    // Perform automatic deep audit of all public & private repos with descriptions & READMEs
-    try {
-      const auditData = await githubService.deepAuditRepositories(targetUsername, accessToken);
-      await githubService.saveScanToDb(targetUsername, auditData.repositories, {
-        totalRepositories: auditData.totalRepositories,
-        publicCount: auditData.publicCount,
-        privateCount: auditData.privateCount,
-        techFrequency: auditData.techFrequency
-      });
-      console.log(`[GitHubOAuth] Deep audit complete for "${targetUsername}": ${auditData.totalRepositories} total repos (${auditData.privateCount} Private 🔒, ${auditData.publicCount} Public 🌐).`);
-    } catch (auditErr) {
-      console.warn(`[GitHubOAuth] Automatic deep audit notice:`, auditErr.message);
-    }
-
-    // Redirect back to production studio with pre-seeded candidate profile details
-    res.redirect(`${clientUrl}/profile?githubConnected=true&username=${encodeURIComponent(targetUsername)}&name=${encodeURIComponent(ghUser.name || targetUsername)}&email=${encodeURIComponent(ghUser.email || '')}&avatar=${encodeURIComponent(ghUser.avatar_url || '')}`);
-  } catch (error) {
-    console.error('GitHub OAuth Callback Error:', error.message);
-    res.redirect(`${clientUrl}/profile?githubError=${encodeURIComponent(error.message)}`);
-  }
+    await githubService.disconnectAccount(req.user.id);
+    res.json({ success: true });
+  } catch (error) { fail(res, error, 'GitHub disconnect'); }
 });
 
 /**
@@ -273,14 +117,10 @@ router.get('/auth/callback', async (req, res) => {
  * Retrieves stored scan results for a username directly from PostgreSQL DB / Tier 1 Cache
  * and ranks them based on candidate's profile/resume.
  */
-router.get('/scan-results', authenticateToken, async (req, res) => {
+router.get('/scan-results', async (req, res) => {
   try {
-    const { username } = req.query;
-    if (!username) {
-      return res.status(400).json({ success: false, error: 'Username is required.' });
-    }
-
-    const scanData = await githubService.getScanFromDb(username);
+    const { username } = await target(req, req.query.username);
+    const scanData = await githubService.getScanFromDb(req.user.id, username);
     if (!scanData) {
       return res.status(404).json({ success: false, error: `No stored scan found for user ${username}` });
     }
@@ -299,8 +139,8 @@ router.get('/scan-results', authenticateToken, async (req, res) => {
           // Optionally save ranked repos back to DB
           scanData.repos = rankedRepos;
           await pool.query(
-            "UPDATE github_scans SET scan_json = $1 WHERE LOWER(username) = $2",
-            [JSON.stringify(scanData), username.toLowerCase().trim()]
+            "UPDATE github_scans SET scan_json = $1 WHERE username = $2",
+            [JSON.stringify(scanData), githubService.scanKey(req.user.id, username)]
           );
       }
     } catch (dbErr) {
@@ -312,8 +152,7 @@ router.get('/scan-results', authenticateToken, async (req, res) => {
       scanResult: scanData
     });
   } catch (error) {
-    console.error('Get scan results error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    fail(res, error, 'Get scan results');
   }
 });
 
@@ -323,10 +162,10 @@ router.get('/scan-results', authenticateToken, async (req, res) => {
  */
 router.get('/user-roadmap', async (req, res) => {
   try {
-    const username = (req.query.username || 'Indra55').trim();
+    const { username, token } = await target(req, req.query.username);
     const targetRole = (req.query.targetRole || 'Senior Backend & Systems Engineer').trim();
 
-    const repos = await githubService.fetchUserRepositories(username);
+    const repos = await githubService.fetchUserRepositories(username, token);
     const syncResult = await githubService.syncHybridGraph(null, username, repos);
     const questions = githubService.generateGraphDrivenQuestions(targetRole, repos);
 
@@ -363,8 +202,7 @@ router.get('/user-roadmap', async (req, res) => {
       probingQuestions: questions
     });
   } catch (error) {
-    console.error('User roadmap error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    fail(res, error, 'User roadmap');
   }
 });
 
@@ -375,15 +213,12 @@ router.get('/user-roadmap', async (req, res) => {
  */
 router.post('/analyze', async (req, res) => {
   try {
-    const { githubUsername, targetRole = 'Senior Backend Engineer', accessToken = null, forceRefresh = false } = req.body;
-
-    if (!githubUsername || githubUsername.trim().length === 0) {
-      return res.status(400).json({ success: false, error: 'GitHub username is required.' });
-    }
+    const { targetRole = 'Senior Backend Engineer', forceRefresh = false } = req.body || {};
+    const { username: githubUsername, token } = await target(req, req.body?.githubUsername);
 
     // $O(1)$ Fast Cache Lookup: Return existing scan if already indexed & cached
     if (!forceRefresh) {
-      const cachedScan = await githubService.getScanFromDb(githubUsername);
+      const cachedScan = await githubService.getScanFromDb(req.user.id, githubUsername);
       if (cachedScan && cachedScan.repos && cachedScan.repos.length > 0) {
         console.log(`[GitHubRoutes] Returning $O(1)$ fast hashed scan cache for "${githubUsername}".`);
         return res.json({
@@ -395,7 +230,7 @@ router.post('/analyze', async (req, res) => {
     }
 
     // Fetch public & private repositories using active or cached OAuth access token from DB
-    const repos = await githubService.fetchUserRepositories(githubUsername, accessToken);
+    const repos = await githubService.fetchUserRepositories(githubUsername, token);
 
     // Perform 2-Tier Hybrid Graph Sync
     const syncResult = await githubService.syncHybridGraph(null, githubUsername, repos);
@@ -414,7 +249,7 @@ router.post('/analyze', async (req, res) => {
     };
 
     // Save scan to DB
-    const scanData = await githubService.saveScanToDb(githubUsername, repos, analysis, targetRole);
+    const scanData = await githubService.saveScanToDb(req.user.id, githubUsername, repos, analysis, targetRole);
 
     res.json({
       success: true,
@@ -422,8 +257,7 @@ router.post('/analyze', async (req, res) => {
       syncResult
     });
   } catch (error) {
-    console.error('GitHub analyze route error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    fail(res, error, 'GitHub analyze route');
   }
 });
 
@@ -474,14 +308,13 @@ router.post('/deep-repo-analysis', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Username and repoName are required.' });
     }
 
-    const audit = await githubService.analyzeRepoDeepCode(username, repoName, targetRole);
+    const audit = await githubService.analyzeRepoDeepCode(username, repoName, targetRole, await githubService.tokenFor(req.user.id, username));
     res.json({
       success: true,
       audit
     });
   } catch (error) {
-    console.error('GitHub deep-repo-analysis route error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    fail(res, error, 'GitHub deep-repo-analysis route');
   }
 });
 
@@ -491,16 +324,16 @@ router.post('/deep-repo-analysis', async (req, res) => {
  */
 router.get('/deep-audit', async (req, res) => {
   try {
-    const username = (req.query.username || 'Indra55').trim();
-    const auditData = await githubService.deepAuditRepositories(username);
+    const { username, token } = await target(req, req.query.username);
+    const auditData = await githubService.deepAuditRepositories(username, token);
+    await githubService.saveScanToDb(req.user.id, username, auditData.repositories, { totalRepositories: auditData.totalRepositories });
 
     res.json({
       success: true,
       audit: auditData
     });
   } catch (error) {
-    console.error('GitHub deep-audit error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    fail(res, error, 'GitHub deep-audit');
   }
 });
 

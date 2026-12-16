@@ -1,5 +1,6 @@
 "use client";
 
+import { authHeaders } from "@/lib/api"
 import { useState } from 'react';
 
 export interface LanguageEvalResult {
@@ -27,12 +28,12 @@ export function useLanguageEval() {
     if (!userAnswer || userAnswer.trim().length === 0) return null;
 
     setIsEvaluating(true);
-    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5555";
+    const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5555";
 
     try {
       const res = await fetch(`${backendUrl}/api/language-eval/evaluate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           userAnswer,
           questionContext,

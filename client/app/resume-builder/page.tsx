@@ -49,6 +49,8 @@ export default function ResumeBuilderPage() {
   const [showTailorModal, setShowTailorModal] = useState(false)
   const [jobDescription, setJobDescription] = useState("")
   const [messages, setMessages] = useState<Message[]>([])
+  // The stored resume, kept while a version tailored to one job is on screen.
+  const [original, setOriginal] = useState<ResumeInfo | null>(null)
 
   const resumeRef = useRef<HTMLDivElement>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
@@ -123,18 +125,19 @@ export default function ResumeBuilderPage() {
       if (response.data) {
         // Update the resume info with the tailored data
         if (response.data.tailored_resume_data) {
-          setResumeInfo(response.data.tailored_resume_data)
-        }
+          setOriginal(original || resumeInfo)
+          setResumeInfo({ ...(original || resumeInfo), ...JSON.parse(JSON.stringify(response.data.tailored_resume_data)) })
+        } else throw new Error("no tailored resume")
 
         // Parse the tailored resume and update the state
         const aiMsg: Message = {
           role: "ai",
-          content: `✅ **Resume Tailored Successfully!**\n\n**Changes Made:**\n${response.data.changes_made.map((c: string) => `• ${c}`).join('\n')}\n\n**Match Improvement:** ${response.data.match_score_improvement}\n\n*The tailored resume is now shown in the preview. You can further refine it using the chat.*`,
+          content: `✅ **Resume Tailored Successfully!**\n\n**Changes Made:**\n${(response.data.changes_made || []).map((c: string) => `• ${c}`).join('\n')}\n\n*This is a draft for this job. Your saved resume has not changed. Refine it in the chat, then download it before you leave this page.*`,
           timestamp: new Date(),
           type: "success"
         }
         setMessages(prev => [...prev, aiMsg])
-      }
+      } else throw new Error(response.error)
     } catch (error) {
       setMessages(prev => [...prev, { role: "ai", content: "❌ Failed to tailor resume. Please try again.", timestamp: new Date(), type: "warning" }])
     } finally {
@@ -151,10 +154,10 @@ export default function ResumeBuilderPage() {
     setLoading(true)
 
     try {
-      const response = await updateResume(resumeInfo, instruction, selectedTemplate)
+      const response = await updateResume(resumeInfo, instruction, selectedTemplate, !original)
 
       if (response.data) {
-        setResumeInfo(response.data)
+        setResumeInfo(original ? { ...resumeInfo, ...response.data } : response.data)
         const aiMsg: Message = {
           role: "ai",
           content: "✅ **Resume Updated!**\n\nI've applied your changes. Check the preview to see the updates. Feel free to ask for more modifications!",
@@ -258,6 +261,13 @@ export default function ResumeBuilderPage() {
                   </div>
                 </div>
               </Card>
+
+              {original && (
+                <div role="status" className="shrink-0 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm text-[#451a03]">
+                  <span>You are viewing a draft tailored to one job. Your saved resume has not changed.</span>
+                  <Button size="sm" variant="outline" className="border-amber-700 bg-transparent text-[#451a03] hover:bg-amber-200 hover:text-[#451a03]" disabled={loading} onClick={() => { setResumeInfo(original); setOriginal(null) }}>Back to my resume</Button>
+                </div>
+              )}
 
               {/* Resume Preview Area */}
               <div className="resume-preview-stage flex-1 min-h-0 bg-[#f3f0ec] rounded-2xl border border-[#e8e1da] overflow-auto shadow-inner">

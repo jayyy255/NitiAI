@@ -1,5 +1,6 @@
 "use client"
 
+import { authHeaders } from "@/lib/api"
 import React, { useEffect, useState } from "react"
 import {
   ArrowRight,
@@ -257,7 +258,7 @@ export function SystemDesignBriefing({ onStart }: { onStart: (challenge: DesignC
       const res = await fetch(`${API_URL}/api/system-design/challenges`, {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({ count: 3, refresh }),
       })
       if (!res.ok) throw new Error("AI challenges unavailable")

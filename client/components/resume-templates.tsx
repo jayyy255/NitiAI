@@ -1,6 +1,6 @@
 "use client"
 
-import { ResumeInfo } from "@/lib/api"
+import { period, type ResumeInfo } from "@/lib/api"
 import { forwardRef } from "react"
 
 interface TemplateProps {
@@ -37,7 +37,7 @@ export const ModernTemplate = forwardRef<HTMLDivElement, TemplateProps>(({ data 
                                 <div key={i}>
                                     <div className="flex justify-between items-baseline mb-1">
                                         <h3 className="font-bold text-gray-900">{exp.title}</h3>
-                                        <span className="text-xs text-gray-500 font-medium">{exp.start} – {exp.end}</span>
+                                        <span className="text-xs text-gray-500 font-medium">{period(exp)}</span>
                                     </div>
                                     <div className="text-sm font-semibold text-gray-700 mb-1">{exp.company}</div>
                                     <p className="text-gray-600 text-xs leading-relaxed whitespace-pre-line">{exp.description}</p>
@@ -77,8 +77,8 @@ export const ModernTemplate = forwardRef<HTMLDivElement, TemplateProps>(({ data 
                                 <div key={i}>
                                     <h3 className="font-bold text-gray-900">{edu.institution}</h3>
                                     <div className="text-gray-700">{edu.degree}</div>
-                                    <div className="text-gray-600 text-xs">{edu.field}</div>
-                                    <div className="text-gray-500 text-xs mt-1">{edu.year}</div>
+                                    <div className="text-gray-600 text-xs">{edu.field || edu.field_of_study}</div>
+                                    <div className="text-gray-500 text-xs mt-1">{edu.year || edu.graduation_year}</div>
                                 </div>
                             ))}
                         </div>
@@ -172,7 +172,7 @@ export const ClassicTemplate = forwardRef<HTMLDivElement, TemplateProps>(({ data
                                 <div key={i}>
                                     <div className="flex justify-between font-bold text-sm">
                                         <span>{exp.company}</span>
-                                        <span>{exp.start} – {exp.end}</span>
+                                        <span>{period(exp)}</span>
                                     </div>
                                     <div className="italic text-sm mb-1">{exp.title}</div>
                                     <p className="text-sm text-justify leading-snug">{exp.description}</p>
@@ -211,9 +211,9 @@ export const ClassicTemplate = forwardRef<HTMLDivElement, TemplateProps>(({ data
                             {data.education.map((edu, i) => (
                                 <div key={i} className="flex justify-between text-sm">
                                     <div>
-                                        <span className="font-bold">{edu.institution}</span>, {edu.degree} in {edu.field}
+                                        <span className="font-bold">{edu.institution}</span>, {edu.degree}{(edu.field || edu.field_of_study) && ` in ${edu.field || edu.field_of_study}`}
                                     </div>
-                                    <span>{edu.year}</span>
+                                    <span>{edu.year || edu.graduation_year}</span>
                                 </div>
                             ))}
                         </div>
@@ -286,7 +286,7 @@ export const MinimalTemplate = forwardRef<HTMLDivElement, TemplateProps>(({ data
                                     <div className="absolute -left-[31px] top-1 w-3 h-3 rounded-full bg-gray-200"></div>
                                     <div className="flex justify-between items-baseline mb-2">
                                         <h4 className="font-medium text-gray-900">{exp.title}</h4>
-                                        <span className="text-xs text-gray-400">{exp.start} — {exp.end}</span>
+                                        <span className="text-xs text-gray-400">{period(exp)}</span>
                                     </div>
                                     <div className="text-sm text-gray-500 mb-2">{exp.company}</div>
                                     <p className="text-sm text-gray-600 leading-relaxed">{exp.description}</p>
@@ -325,7 +325,7 @@ export const MinimalTemplate = forwardRef<HTMLDivElement, TemplateProps>(({ data
                                 <div key={i}>
                                     <div className="font-medium text-gray-900">{edu.institution}</div>
                                     <div className="text-sm text-gray-500">{edu.degree}</div>
-                                    <div className="text-xs text-gray-400 mt-1">{edu.year}</div>
+                                    <div className="text-xs text-gray-400 mt-1">{edu.year || edu.graduation_year}</div>
                                 </div>
                             ))}
                         </div>

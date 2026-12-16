@@ -1,5 +1,6 @@
 "use client"
 
+import { authHeaders } from "@/lib/api"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Languages, Mic, MicOff, Radio, Volume2 } from "lucide-react"
 import LanguageBridgeModal from "@/components/language-bridge/LanguageBridgeModal"
@@ -73,7 +74,7 @@ export function VoiceInterviewer({ onUserPaused, openingQuestion, introMessage, 
       const form = new FormData()
       form.append("audio", blob, "utterance.webm")
       form.append("languageCode", languageRef.current)
-      const response = await fetch(`${API_URL}/api/sarvam/transcribe`, { method: "POST", body: form })
+      const response = await fetch(`${API_URL}/api/sarvam/transcribe`, { method: "POST", headers: authHeaders(), body: form })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || "Could not transcribe this utterance.")
       if (data.transcript?.trim()) {

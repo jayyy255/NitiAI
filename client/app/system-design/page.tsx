@@ -161,7 +161,7 @@ export default function SystemDesignPage() {
   }, [])
 
   useEffect(() => {
-    const socket = io(socketUrl, { transports: ["websocket", "polling"] })
+    const socket = io(socketUrl, { auth: { token: localStorage.getItem("token") }, transports: ["websocket", "polling"] })
     socketRef.current = socket
     socket.on("connect", () => {
       setSyncState("synced")

@@ -1,5 +1,6 @@
 "use client";
 
+import { authHeaders } from '@/lib/api';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
@@ -97,7 +98,7 @@ export default function LanguageBridgeModal({
             setIsTranslating(true);
             const res = await fetch(`${backendUrl}/api/language-eval/speech-to-text`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', ...authHeaders() },
               body: JSON.stringify({ audioBase64: base64Audio, languageCode: selectedLang })
             });
             const data = await res.json();
@@ -135,7 +136,7 @@ export default function LanguageBridgeModal({
     try {
       const res = await fetch(`${backendUrl}/api/language-eval/assist-bridge`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           nativeThought: inputStr,
           nativeLanguage: selectedLang,

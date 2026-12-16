@@ -20,8 +20,7 @@ class GitHubService {
     this.invertedIndex = new Map(); // ToolName -> Set(RepoName)
     this.repoGraphMemory = new Map(); // RepoName -> { tools, language, pushed_at }
     this.shaCache = new Map(); // RepoName -> CommitSHA/PushedAt
-    this.userTokens = new Map(); // Username -> OAuth accessToken
-    this.scanCache = new Map(); // Username -> Full Scan Data Object
+    this.scanCache = new Map(); // "userId:username" -> Full Scan Data Object
   }
 
   /**
@@ -51,108 +50,67 @@ class GitHubService {
     }
   }
 
-  /**
-   * Save / update OAuth access token for a username in memory and PostgreSQL DB
-   */
-  async setAccessToken(username, token) {
-    if (!username || !token) return;
-    const key = username.toLowerCase().trim();
-    this.userTokens.set(key, token);
-    console.log(`[GitHubService] Cached OAuth token for user: "${key}"`);
+  // ---- Connected accounts. A GitHub token belongs to the NitiAI user who connected it, never to a
+  // username someone typed. (The old github_tokens table, keyed by username, is no longer read.)
 
-    if (process.env.DATABASE_URL) {
-      try {
-        const client = await pool.connect();
-        try {
-          await client.query(`
-            CREATE TABLE IF NOT EXISTS github_tokens (
-              username VARCHAR(100) PRIMARY KEY,
-              access_token TEXT NOT NULL,
-              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-          `);
-
-          await client.query(`
-            INSERT INTO github_tokens (username, access_token, updated_at)
-            VALUES ($1, $2, CURRENT_TIMESTAMP)
-            ON CONFLICT (username) DO UPDATE SET 
-              access_token = EXCLUDED.access_token,
-              updated_at = CURRENT_TIMESTAMP;
-          `, [key, token]);
-          console.log(`[GitHubService] Persisted token for "${key}" in PostgreSQL github_tokens table.`);
-        } finally {
-          client.release();
-        }
-      } catch (dbErr) {
-        console.warn(`[GitHubService] PostgreSQL token persistence warning:`, dbErr.message);
-      }
-    }
+  async ensureAccountTable() {
+    this.accountTable = this.accountTable || pool.query(`
+      CREATE TABLE IF NOT EXISTS github_accounts (
+        user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        github_username VARCHAR(100) NOT NULL,
+        access_token TEXT NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS github_scans (
+        username VARCHAR(100) PRIMARY KEY,
+        repos_count INT NOT NULL,
+        private_repos_count INT NOT NULL,
+        public_repos_count INT NOT NULL,
+        scan_json JSONB NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );`).catch((err) => { this.accountTable = null; throw err; });
+    return this.accountTable;
   }
 
-  /**
-   * Get cached OAuth access token for a username from memory or PostgreSQL DB
-   */
-  async getAccessToken(username) {
-    if (!username) return null;
-    const key = username.toLowerCase().trim();
-
-    if (this.userTokens.has(key)) {
-      return this.userTokens.get(key);
-    }
-
-    if (process.env.DATABASE_URL) {
-      try {
-        const client = await pool.connect();
-        try {
-          await client.query(`
-            CREATE TABLE IF NOT EXISTS github_tokens (
-              username VARCHAR(100) PRIMARY KEY,
-              access_token TEXT NOT NULL,
-              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-          `);
-
-          const res = await client.query(`SELECT access_token FROM github_tokens WHERE LOWER(username) = $1`, [key]);
-          if (res.rows.length > 0) {
-            const token = res.rows[0].access_token;
-            this.userTokens.set(key, token);
-            return token;
-          }
-        } finally {
-          client.release();
-        }
-      } catch (dbErr) {
-        console.warn(`[GitHubService] PostgreSQL token retrieval warning:`, dbErr.message);
-      }
-    }
-
-    return null;
+  async connectAccount(userId, githubUsername, token) {
+    await this.ensureAccountTable();
+    await pool.query(
+      `INSERT INTO github_accounts (user_id, github_username, access_token) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id) DO UPDATE SET github_username = EXCLUDED.github_username,
+         access_token = EXCLUDED.access_token, updated_at = CURRENT_TIMESTAMP`,
+      [userId, githubUsername, token]);
   }
 
-  /**
-   * Delete an OAuth access token from memory and PostgreSQL DB (for Re-authorization)
-   */
-  async deleteUserToken(username) {
-    if (!username) return;
-    const key = username.toLowerCase().trim();
-    this.userTokens.delete(key);
-    this.scanCache.delete(key);
-    console.log(`[GitHubService] Deleted token and scan cache for "${key}".`);
+  /** { username, token } for the user's own connected account, or null. */
+  async getAccount(userId) {
+    await this.ensureAccountTable();
+    const { rows } = await pool.query('SELECT github_username, access_token FROM github_accounts WHERE user_id = $1', [userId]);
+    return rows[0] ? { username: rows[0].github_username, token: rows[0].access_token } : null;
+  }
 
-    if (process.env.DATABASE_URL) {
-      try {
-        const client = await pool.connect();
-        try {
-          await client.query(`DELETE FROM github_tokens WHERE LOWER(username) = $1`, [key]);
-          await client.query(`DELETE FROM github_scans WHERE LOWER(username) = $1`, [key]);
-          console.log(`[GitHubService] Deleted token and scan record for "${key}" from PostgreSQL DB.`);
-        } finally {
-          client.release();
-        }
-      } catch (dbErr) {
-        console.warn(`[GitHubService] PostgreSQL token deletion warning:`, dbErr.message);
-      }
-    }
+  /** The user's token, only when `username` is the account they connected; otherwise null (public data only). */
+  async tokenFor(userId, username) {
+    const account = await this.getAccount(userId);
+    return account && username && account.username.toLowerCase() === username.toLowerCase().trim() ? account.token : null;
+  }
+
+  async disconnectAccount(userId) {
+    await this.ensureAccountTable();
+    await pool.query('DELETE FROM github_accounts WHERE user_id = $1', [userId]);
+    await pool.query('DELETE FROM github_scans WHERE username LIKE $1', [`${userId}:%`]);
+    for (const key of this.scanCache.keys()) if (key.startsWith(`${userId}:`)) this.scanCache.delete(key);
+  }
+
+  // Scans can list private repositories, so each user has their own copy.
+  scanKey(userId, username) {
+    return `${userId}:${username.toLowerCase().trim()}`;
+  }
+
+  /** The user's connected repositories as plain text for AI prompts ('' when there are none). */
+  async projectsText(userId) {
+    const account = await this.getAccount(userId);
+    const scan = account && await this.getScanFromDb(userId, account.username);
+    return ((scan && scan.repos) || []).map(r => `${r.name}: ${r.description || ''} (Tools: ${(r.detected_tools || []).join(', ')})`).join('\n');
   }
 
   /**
@@ -179,41 +137,10 @@ class GitHubService {
   }
 
   /**
-   * Check if input username exists in DB and has a valid authorized OAuth token
-   */
-  async checkUserToken(username) {
-    if (!username) return { exists: false, hasValidToken: false, username: null, token: null };
-    const key = username.toLowerCase().trim();
-    const token = await this.getAccessToken(key);
-
-    if (!token) {
-      console.log(`[GitHubService] DB Lookup for "${key}": TOKEN NOT FOUND IN DB`);
-      return { exists: false, hasValidToken: false, username: key, token: null };
-    }
-
-    console.log(`[GitHubService] DB Lookup for "${key}": TOKEN FOUND IN DB. Validating against GitHub API...`);
-    const validation = await this.validateToken(token);
-
-    if (!validation.valid) {
-      console.warn(`[GitHubService] Token for "${key}" in DB is invalid or expired. Purging token...`);
-      await this.deleteUserToken(key);
-      return { exists: true, hasValidToken: false, username: key, token: null, expired: true };
-    }
-
-    return {
-      exists: true,
-      hasValidToken: true,
-      username: key,
-      token,
-      profile: validation.user
-    };
-  }
-
-  /**
    * Store complete scan & analysis results in Tier 1 Memory & Tier 2 PostgreSQL Database
    */
-  async saveScanToDb(username, repos, analysis, targetRole = 'Senior Backend Engineer') {
-    const key = username.toLowerCase().trim();
+  async saveScanToDb(userId, username, repos, analysis, targetRole = 'Senior Backend Engineer') {
+    const key = this.scanKey(userId, username);
     const privateRepos = repos.filter(r => r.private);
     const publicRepos = repos.filter(r => !r.private);
 
@@ -226,9 +153,10 @@ class GitHubService {
       repos: repos.map(r => ({
         id: r.id,
         name: r.name,
-        private: r.private,
+        private: r.private ?? r.isPrivate,
+        description: r.description || '',
         language: r.language,
-        detected_tools: r.detected_tools,
+        detected_tools: r.detected_tools || r.detectedTools || [],
         impact_score: r.impact_score || 0,
         impact_reason: r.impact_reason || ''
       })),
@@ -280,9 +208,9 @@ class GitHubService {
   /**
    * Retrieve stored scan results from Tier 1 Memory or Tier 2 PostgreSQL Database
    */
-  async getScanFromDb(username) {
+  async getScanFromDb(userId, username) {
     if (!username) return null;
-    const key = username.toLowerCase().trim();
+    const key = this.scanKey(userId, username);
 
     if (this.scanCache.has(key)) {
       return this.scanCache.get(key);
@@ -292,7 +220,7 @@ class GitHubService {
       try {
         const client = await pool.connect();
         try {
-          const res = await client.query(`SELECT scan_json FROM github_scans WHERE LOWER(username) = $1`, [key]);
+          const res = await client.query(`SELECT scan_json FROM github_scans WHERE username = $1`, [key]);
           if (res.rows.length > 0) {
             const scanData = res.rows[0].scan_json;
             this.scanCache.set(key, scanData);
@@ -314,7 +242,7 @@ class GitHubService {
    */
   async fetchUserRepositories(username, accessToken = null) {
     try {
-      const activeToken = accessToken || await this.getAccessToken(username);
+      const activeToken = accessToken;
       let rawRepos = [];
       let page = 1;
       const perPage = 100;
@@ -483,9 +411,7 @@ class GitHubService {
    * Extracts detailed descriptions, README snippets, and tool breakdowns for every public & private repo
    */
   async deepAuditRepositories(username, token = null) {
-    const key = (username || '').toLowerCase().trim();
-    const accessToken = token || await this.getAccessToken(key);
-    const repos = await this.fetchUserRepositories(username, accessToken);
+    const repos = await this.fetchUserRepositories(username, token);
 
     const publicRepos = repos.filter(r => !r.private);
     const privateRepos = repos.filter(r => r.private);
@@ -515,7 +441,7 @@ class GitHubService {
       totalRepositories: repos.length,
       publicCount: publicRepos.length,
       privateCount: privateRepos.length,
-      hasAuthenticatedToken: Boolean(accessToken),
+      hasAuthenticatedToken: Boolean(token),
       techFrequency: techFrequencyMap,
       repositories: repoAudits
     };
@@ -526,7 +452,8 @@ class GitHubService {
    * Tier 1: In-Memory SHA Caching & Inverted Hash Mapping ($O(1)$)
    * Tier 2: PostgreSQL Relational Property Graph Persistence
    */
-  async syncHybridGraph(userId = null, username, repos) {
+  async syncHybridGraph(userId = null, username, allRepos) {
+    const repos = allRepos.filter(r => !r.private); // this index is shared between users
     const indexedReposCount = repos.length;
     let newReposIndexed = 0;
     let cachedReposSkipped = 0;
@@ -646,6 +573,9 @@ class GitHubService {
    */
   generateGraphDrivenQuestions(targetRole, repos) {
     const probingQuestions = [];
+    // Built from this user's repositories only, so nobody sees another user's project names.
+    const index = new Map();
+    for (const repo of repos) for (const tool of repo.detected_tools || []) index.set(tool, [...(index.get(tool) || []), repo.name]);
 
     const toolPairs = [
       ['PostgreSQL', 'MongoDB'],
@@ -661,9 +591,9 @@ class GitHubService {
 
     let qIndex = 1;
     for (const [t1, t2] of toolPairs) {
-      if (this.invertedIndex.has(t1) && this.invertedIndex.has(t2)) {
-        const repoA = Array.from(this.invertedIndex.get(t1))[0];
-        const repoB = Array.from(this.invertedIndex.get(t2))[0];
+      if (index.has(t1) && index.has(t2)) {
+        const repoA = index.get(t1)[0];
+        const repoB = index.get(t2)[0];
         probingQuestions.push({
           id: `gh_${qIndex++}`,
           repoName: `${repoA} vs ${repoB}`,
@@ -698,9 +628,7 @@ class GitHubService {
    * 2. What to build next
    * 3. What can be built better
    */
-  async analyzeRepoDeepCode(username, repoName, targetRole = 'Senior Software Engineer') {
-    const key = username.toLowerCase().trim();
-    const token = await this.getAccessToken(key);
+  async analyzeRepoDeepCode(username, repoName, targetRole = 'Senior Software Engineer', token = null) {
 
     const headers = {
       'User-Agent': 'NitiAI-Career-Studio',

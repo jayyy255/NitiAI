@@ -4,6 +4,12 @@ const cookieParser = require("cookie-parser")
 const cors = require("cors")
 
 require("dotenv").config()
+const { authenticateToken, optionalAuth } = require("./middleware/auth")
+const { rateLimit } = require("./middleware/rateLimit")
+
+app.set("trust proxy", 1) // the host's proxy sits in front; needed for per-address limits
+// Every AI or code-running endpoint costs money or CPU, so these need a signed-in user.
+const aiAccess = [authenticateToken, rateLimit({ max: 30 })]
 
 // CORS configuration - allow frontend to communicate with backend
 const allowedOrigins = [
@@ -16,13 +22,16 @@ const allowedOrigins = [
 const corsOptions = {
     origin: allowedOrigins,
     credentials: true, // Allow cookies to be sent
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
 }
 // Middleware
 app.use(cors(corsOptions))
+app.use(cookieParser())
 app.use(express.urlencoded({ extended: false }))
-app.use(express.json())
+// Recordings arrive as base64, so this one route (signed-in users only) accepts larger bodies.
+app.use("/api/language-eval/speech-to-text", authenticateToken, express.json({ limit: "15mb" }))
+app.use(express.json({ limit: "1mb" }))
 
 // Catch malformed JSON
 app.use((err, req, res, next) => {
@@ -33,10 +42,9 @@ app.use((err, req, res, next) => {
             details: err.message
         });
     }
-    next();
+    if (err.type === "entity.too.large") return res.status(413).json({ error: "This request is too large." });
+    next(err);
 });
-
-app.use(cookieParser())
 
 // Routes
 app.use("/api/users", require("./routes/users"))
@@ -47,14 +55,16 @@ app.use("/api/recommendations", require("./routes/recommendations"))
 app.use("/api/skills", require("./routes/skills"))
 app.use("/api/resume", require("./routes/resume"))
 app.use("/api/planner", require("./routes/planner"))
-app.use("/api/execute", require("./routes/execute"))
-app.use("/api/sarvam", require("./routes/sarvamRoutes"))
+app.use("/api/execute", authenticateToken, rateLimit({ max: 20 }), require("./routes/execute"))
+// The language switcher also works on public pages, so it is limited by address and size instead.
+app.post("/api/sarvam/translate-batch", optionalAuth, rateLimit({ max: 40 }), require("./routes/translateBatch"))
+app.use("/api/sarvam", aiAccess, require("./routes/sarvamRoutes"))
 app.use("/api/github", require("./routes/githubRoutes"))
-app.use("/api/system-design", require("./routes/systemDesign"))
-app.use("/api/coding", require("./routes/coding"))
-app.use("/api/language-eval", require("./routes/languageEval"))
+app.use("/api/system-design", aiAccess, require("./routes/systemDesign"))
+app.use("/api/coding", aiAccess, require("./routes/coding"))
+app.use("/api/language-eval", aiAccess, require("./routes/languageEval"))
 app.use("/api/peer-meetings", require("./routes/peer-meetings"))
-app.use("/api/voice-resume", require("./routes/voiceResume"))
+app.use("/api/voice-resume", aiAccess, require("./routes/voiceResume"))
 app.use("/api/match", require("./routes/match"))
 app.use("/api/agent", require("./routes/agent"))
 app.use("/api/events", require("./routes/events"))
@@ -93,22 +103,7 @@ const io = new Server(server, {
     },
 })
 
-io.on("connection", (socket) => {
-    console.log(`User Connected: ${socket.id}`)
-
-    socket.on("join_room", (data) => {
-        socket.join(data)
-        console.log(`User with ID: ${socket.id} joined room: ${data}`)
-    })
-
-    socket.on("send_message", (data) => {
-        socket.to(data.room).emit("receive_message", data)
-    })
-
-    socket.on("disconnect", () => {
-        console.log("User Disconnected", socket.id)
-    })
-})
+require("./services/peerChat").attach(io)
 
 const PORT = process.env.PORT || 5555
 server.listen(PORT, async () => {

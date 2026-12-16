@@ -77,6 +77,16 @@ The engine reads `server/.env`; `server/docker-compose.yaml` now uses a pgvector
 the retrieval eval (fails if hybrid + rerank NDCG@10 drops below 0.80; results uploaded and shown in the job summary), a Docker build,
 and the server's Node tests.
 
+### Access rules and GitHub connection
+Endpoints that use AI, run code or read GitHub need a signed-in user and are rate limited (`server/middleware/rateLimit.js`).
+Page translation is public but limited by address and size. The interview app has no accounts, so its backend limits by address.
+
+Connecting GitHub: the profile page calls `POST /api/github/auth/start`, the user approves on GitHub, and GitHub returns to
+`GITHUB_REDIRECT_URI` (`/api/github/auth/callback`), which hands the code back to the profile page. The signed-in user then completes it
+with `POST /api/github/auth/complete`. Tokens are stored per user in `github_accounts` (created automatically). Set
+`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI` and `CLIENT_URL` in `server/.env`. The earlier `github_tokens` table is
+no longer used: users reconnect once, and the table can be dropped.
+
 ### Code execution (Piston)
 Coding practice and the interview coding round run code on a self-hosted [Piston](https://github.com/engineer-man/piston)
 server. Both backends grade on the server (`server/services/codeGrader.js`, copied to `MOCK_INTERVIEW/backend/services/`):
@@ -133,7 +143,7 @@ numbers saturate. Treat them as a regression check, not a benchmark. To make the
 ```bash
 cd match_engine && pytest -q                       # unit + API tests (offline, hash embedder)
 TEST_DATABASE_URL=postgresql://... pytest -q       # + Postgres/pgvector integration tests
-cd server && npm test                              # JS fallback scorer + RapidAPI normalisation
+cd server && npm test                              # JS fallback scorer, grader, problems, peer chat
 ```
 
 ### Fixes to existing features

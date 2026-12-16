@@ -1,3 +1,4 @@
+const { completeText } = require("../services/llmText");
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 
 class EnhancedResumeService {
@@ -40,25 +41,19 @@ class EnhancedResumeService {
   /**
    * Make API call with retry logic
    */
-  async callWithRetry(prompt, maxRetries = 2) {
+  async callWithRetry(prompt) {
     await this.waitForRateLimit();
-
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        const result = await this.model.generateContent(prompt);
-        const response = await result.response;
-        return response.text();
-      } catch (error) {
-        if (error.status === 429 && attempt < maxRetries) {
-          // Rate limited - wait and retry
-          const waitTime = 35000; // Wait 35 seconds
-          console.log(`Rate limited. Waiting ${waitTime / 1000}s before retry ${attempt + 1}/${maxRetries}...`);
-          await new Promise(resolve => setTimeout(resolve, waitTime));
-          this.lastRequestTime = Date.now();
-        } else {
-          throw error;
-        }
-      }
+    try {
+      const result = await this.model.generateContent(prompt);
+      return (await result.response).text();
+    } catch (error) {
+      if (![429, 500, 503].includes(error.status)) throw error;
+      console.warn(`[resume] Gemini is unavailable (${error.status}), trying the other AI providers`);
+      return completeText({
+        system: "You are a precise resume assistant. Use only facts from the given text.",
+        messages: [{ role: "user", content: prompt }],
+        json: /return (only )?(a )?(valid )?json|json object/i.test(prompt),
+      });
     }
   }
 
@@ -526,7 +521,8 @@ Provide exactly 5 recommended career paths, 4 trending roles, 3 fast-growing ind
     3. Highlight relevant skills and experiences in the resume.
     4. Use strong action verbs.
     5. Keep the structure similar but optimized.
-    6. Return the FULL tailored resume as a JSON object.
+    6. Keep every job, degree and date. Never add skills, employers, numbers or results that are not in the resume or the GitHub projects.
+    7. Return the FULL tailored resume as a JSON object.
     
     Return JSON:
     {
@@ -542,21 +538,19 @@ Provide exactly 5 recommended career paths, 4 trending roles, 3 fast-growing ind
         "professional_summary": "Tailored summary",
         "technical_skills": ["skill1", "skill2"],
         "soft_skills": ["skill1", "skill2"],
-        "education": [],
-        "experience": [],
-        "projects": [],
+        "education": [{"degree": "Degree Name", "institution": "University", "field_of_study": "Field", "graduation_year": "2024"}],
+        "experience": [{"title": "Job Title", "company": "Company Name", "start_date": "2020-01", "end_date": "2024-01", "description": "What was done, reworded for the JD"}],
+        "projects": [{"name": "Project Name", "description": "What it does", "technologies": ["tech1"], "url": "URL"}],
         "certifications": []
       },
-      "changes_made": ["Change 1", "Change 2"],
-      "match_score_improvement": "From 70% to 95%"
+      "changes_made": ["Change 1", "Change 2"]
     }`;
 
     try {
       const text = await this.callWithRetry(prompt);
       return this.safeJsonParse(text, {
         tailored_resume_data: null,
-        changes_made: [],
-        match_score_improvement: "Unknown"
+        changes_made: []
       });
     } catch (error) {
       console.error('Error tailoring resume:', error.message);

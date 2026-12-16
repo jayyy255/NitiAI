@@ -1,5 +1,6 @@
 "use client"
 
+import { avatarOf, safeUrl } from "./shared"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import Link from "next/link"
 import { motion, useScroll, useSpring } from "framer-motion"
@@ -53,7 +54,8 @@ function MouseFollower() {
 
 function ParticleHero() { const ref = useRef<HTMLCanvasElement>(null); useEffect(() => { const canvas = ref.current; const ctx = canvas?.getContext("2d"); if (!canvas || !ctx) return; let frame = 0; let particles: { x: number; y: number; bx: number; by: number; size: number; color: string }[] = []; let mouse = { x: -999, y: -999 }; const resize = () => { const r = canvas.getBoundingClientRect(); const dpr = window.devicePixelRatio || 1; canvas.width = r.width * dpr; canvas.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); particles = []; for (let y = 15; y < r.height; y += 30) for (let x = 15; x < r.width; x += 30) particles.push({ x, y, bx: x, by: y, size: Math.random() * 4 + 2, color: `hsl(${270 + Math.random() * 60}, 70%, 60%)` }) }; const move = (e: MouseEvent) => { const r = canvas.getBoundingClientRect(); mouse = { x: e.clientX - r.left, y: e.clientY - r.top } }; const animate = () => { const r = canvas.getBoundingClientRect(); ctx.clearRect(0, 0, r.width, r.height); particles.forEach((p, i) => { const dx = mouse.x - p.x, dy = mouse.y - p.y, d = Math.hypot(dx, dy); if (d < 110) { p.x -= dx / d * (110 - d) / 110 * 2; p.y -= dy / d * (110 - d) / 110 * 2 } else { p.x += (p.bx - p.x) / 10; p.y += (p.by - p.y) / 10 } ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); if (i > 0 && Math.hypot(p.x - particles[i - 1].x, p.y - particles[i - 1].y) < 34) { ctx.strokeStyle = "rgba(180,120,255,.2)"; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(particles[i - 1].x, particles[i - 1].y); ctx.stroke() } }); frame = requestAnimationFrame(animate) }; resize(); animate(); window.addEventListener("resize", resize); window.addEventListener("mousemove", move); return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", resize); window.removeEventListener("mousemove", move) } }, []); return <motion.canvas ref={ref} className="h-[350px] w-full md:h-[450px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 1 }} /> }
 
-function ProjectCard({ repo, username }: { repo: TemplateProps['data']['repos'][number]; username: string }) { 
+function ProjectCard({ repo }: { repo: TemplateProps['data']['repos'][number] }) { 
+  const url = safeUrl(repo.url);
   const [hover, setHover] = useState(false); 
   return (
     <Reveal>
@@ -67,14 +69,14 @@ function ProjectCard({ repo, username }: { repo: TemplateProps['data']['repos'][
             ))}
           </div>
         </div>
-        <div className="flex justify-between border-t border-zinc-700/50 pt-4">
-          <a href={repo.url || `https://github.com/${username}/${repo.name}`} target="_blank" rel="noreferrer" className="flex items-center text-xs text-zinc-400 hover:text-white">
+        {url && <div className="flex justify-between border-t border-zinc-700/50 pt-4">
+          <a href={url} target="_blank" rel="noreferrer" className="flex items-center text-xs text-zinc-400 hover:text-white">
             <Github className="mr-1.5 h-4 w-4 text-purple-400" /> Source Code
           </a>
-          <a href={repo.url || `https://github.com/${username}/${repo.name}`} target="_blank" rel="noreferrer" className="flex items-center rounded-md bg-gradient-to-r from-purple-500 to-pink-500 px-3 py-1.5 text-xs font-bold text-white">
+          <a href={url} target="_blank" rel="noreferrer" className="flex items-center rounded-md bg-gradient-to-r from-purple-500 to-pink-500 px-3 py-1.5 text-xs font-bold text-white">
             Repository <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
           </a>
-        </div>
+        </div>}
       </article>
     </Reveal>
   ); 
@@ -134,9 +136,9 @@ export default function ThirdPortfolioTemplate({ data }: TemplateProps) {
               <a href={`mailto:${data?.email}`} className="flex items-center rounded-md bg-gradient-to-r from-purple-500 to-pink-500 px-5 py-2.5 text-sm font-bold text-white shadow-lg">
                 Contact Me <ArrowRight className="ml-2 h-4 w-4" />
               </a>
-              <a href={`https://github.com/${data?.username}`} target="_blank" rel="noreferrer" className="flex items-center rounded-md border border-zinc-700 bg-zinc-900 px-5 py-2.5 text-sm font-bold text-purple-300 hover:text-white">
+              {data?.username && <a href={`https://github.com/${data.username}`} target="_blank" rel="noreferrer" className="flex items-center rounded-md border border-zinc-700 bg-zinc-900 px-5 py-2.5 text-sm font-bold text-purple-300 hover:text-white">
                 <Github className="mr-2 h-4 w-4" /> GitHub Profile
-              </a>
+              </a>}
             </div>
           </div>
           <ParticleHero />
@@ -148,7 +150,7 @@ export default function ThirdPortfolioTemplate({ data }: TemplateProps) {
         <Heading title="About Me" subtitle="Candidate Background" />
         <div className="mt-12 grid items-center gap-8 md:grid-cols-2">
           <img
-            src={data?.avatarUrl || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80"}
+            src={avatarOf(data)}
             onError={(e) => {
               (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80";
             }}
@@ -196,7 +198,7 @@ export default function ThirdPortfolioTemplate({ data }: TemplateProps) {
         <Heading title="Featured Projects" subtitle="Scanned GitHub Repositories" />
         <div className="mt-12 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
           {reposList.map(repo => (
-            <ProjectCard key={repo.name} repo={repo} username={data?.username} />
+            <ProjectCard key={repo.name} repo={repo} />
           ))}
         </div>
       </section>
@@ -225,7 +227,7 @@ export default function ThirdPortfolioTemplate({ data }: TemplateProps) {
             <h3 className="mb-6 text-xl font-bold text-white">Contact Information</h3>
             <div className="space-y-4 text-xs font-mono text-zinc-300">
               <p className="flex items-center gap-3"><Mail className="text-purple-400 w-4 h-4" />{data?.email}</p>
-              <p className="flex items-center gap-3"><Github className="text-purple-400 w-4 h-4" />github.com/{data?.username}</p>
+              {data?.username && <p className="flex items-center gap-3"><Github className="text-purple-400 w-4 h-4" />github.com/{data.username}</p>}
             </div>
           </Glass>
           <ContactForm />

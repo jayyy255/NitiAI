@@ -7,7 +7,7 @@ import {
   Sparkles, RefreshCw, Check, Download, Layout, CheckCircle2, UserCheck, 
   Code2, ArrowRight, Eye, ExternalLink, Github, Terminal, Layers, Star, GitFork, X, FileCode
 } from 'lucide-react';
-import { getResumeInfo, getCurrentUser } from '@/lib/api';
+import { getResumeInfo, getCurrentUser, getDeepAudit } from '@/lib/api';
 import { DynamicNavbar } from '@/components/dynamic-navbar';
 import { Button } from '@/components/ui/button';
 import '@/app/dashboard/dashboard.css';
@@ -18,7 +18,7 @@ import ThirdPortfolioTemplate from '@/portfolios/ThirdPortfolioTemplate';
 import NeonTerminalTemplate from '@/portfolios/NeonTerminalTemplate';
 import MonoFullstackTemplate from '@/portfolios/MonoFullstackTemplate';
 import PixelStudioTemplate from '@/portfolios/PixelStudioTemplate';
-import { exportTemplateHtml } from '@/portfolios/shared';
+import { exportTemplateHtml, safeUrl } from '@/portfolios/shared';
 
 interface PortfolioTemplateOption {
   id: string;
@@ -47,6 +47,17 @@ const formatPeriod = (e: any): string => {
   return [start, end].filter(Boolean).map(d => pretty(String(d))).join(' - ');
 };
 
+/** A copy whose strings can be placed in HTML text and attributes; links are limited to http(s). */
+const htmlSafe = <T,>(value: T, key = ''): T => {
+  if (typeof value === 'string') {
+    const text = /url$/i.test(key) ? safeUrl(value) || '' : value;
+    return text.replace(/[&<>"'`]/g, ch => `&#${ch.charCodeAt(0)};`) as T;
+  }
+  if (Array.isArray(value)) return value.map(v => htmlSafe(v, key)) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, htmlSafe(v, k)])) as T;
+  return value;
+};
+
 export default function PortfolioTemplatesPage() {
   const [mounted, setMounted] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
@@ -58,7 +69,7 @@ export default function PortfolioTemplatesPage() {
   const [candidateData, setCandidateData] = useState({
     name: '',
     username: '',
-    avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80',
+    avatarUrl: '',
     bio: '',
     location: '',
     email: '',
@@ -156,21 +167,19 @@ export default function PortfolioTemplatesPage() {
   const fetchUserAndResumeInfo = async () => {
     setLoading(true);
     try {
-      let activeUsername = '';
 
       // 1. Fetch logged-in user account details from active session (/api/users/me)
       const userRes = await getCurrentUser();
       if (userRes.data?.user) {
         const u = userRes.data.user;
-        activeUsername = u.username || u.name?.toLowerCase().replace(/\s+/g, '') || u.email?.split('@')[0] || '';
         setCandidateData(prev => ({
           ...prev,
           name: u.name || u.username || 'Candidate Profile',
-          username: activeUsername,
+          username: '',
           email: u.email || '',
           location: u.location || '',
           targetRole: u.career_goal_short || 'Software Engineer',
-          avatarUrl: activeUsername ? `https://github.com/${activeUsername}.png` : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80'
+          avatarUrl: ''
         }));
       }
 
@@ -192,9 +201,9 @@ export default function PortfolioTemplatesPage() {
               name: p.name || `Project_${i+1}`,
               description: p.description || 'Uploaded resume project showcase.',
               language: p.technologies ? p.technologies[0] : 'TypeScript',
-              stars: Math.floor(Math.random() * 25) + 12,
-              forks: Math.floor(Math.random() * 8) + 3,
-              url: p.url || `https://github.com/${activeUsername}/${p.name || ''}`,
+              stars: 0,
+              forks: 0,
+              url: p.url || p.link || '',
               detectedTools: p.technologies || ['TypeScript', 'Node.js']
             })) : prev.repos,
             experiences: r.experience && r.experience.length > 0 ? r.experience.map((e: any) => ({
@@ -207,67 +216,26 @@ export default function PortfolioTemplatesPage() {
         }
       } catch (resumeErr) {
         console.warn('Resume info fetch notice:', resumeErr);
-        // Fallback: Attempt fetching latest uploaded resume from database
-        try {
-          const latestRes = await fetch('/api/resume/latest');
-          if (latestRes.ok) {
-            const r = await latestRes.json();
-            if (r) {
-              setCandidateData(prev => ({
-                ...prev,
-                name: r.extracted_name || prev.name,
-                targetRole: r.professional_title || prev.targetRole,
-                bio: r.professional_summary || prev.bio,
-                skills: r.technical_skills && r.technical_skills.length > 0 ? r.technical_skills : prev.skills,
-                repos: r.projects && r.projects.length > 0 ? r.projects.map((p: any, i: number) => ({
-                  name: p.name || `Project_${i+1}`,
-                  description: p.description || 'Parsed resume project.',
-                  language: p.technologies ? p.technologies[0] : 'TypeScript',
-                  stars: 15 + i * 5,
-                  forks: 4 + i,
-                  url: p.url || `https://github.com/${activeUsername}/${p.name || ''}`,
-                  detectedTools: p.technologies || ['TypeScript', 'Node.js']
-                })) : prev.repos,
-                experiences: r.experience && r.experience.length > 0 ? r.experience.map((e: any) => ({
-                  role: e.title || 'Software Engineer',
-                  company: e.company || 'Tech Company',
-                  period: formatPeriod(e),
-                  desc: e.description || 'Engineered software features.'
-                })) : prev.experiences
-              }));
-            }
-          }
-        } catch (e) {
-          console.warn('Fallback resume fetch notice:', e);
-        }
       }
 
-      // 3. Fetch active session user's GitHub repository scan data
-      try {
-        if (activeUsername) {
-          const ghRes = await fetch(`/api/github/user-roadmap?username=${activeUsername}`);
-          if (ghRes.ok) {
-            const ghData = await ghRes.json();
-            if (ghData.success && ghData.probingQuestions && ghData.probingQuestions.length > 0) {
-              setCandidateData(prev => ({
-                ...prev,
-                username: activeUsername,
-                avatarUrl: `https://github.com/${activeUsername}.png`,
-                repos: prev.repos.length > 0 ? prev.repos : ghData.probingQuestions.map((q: any, idx: number) => ({
-                  name: q.repoName || `Repo_${idx + 1}`,
-                  description: q.question || 'Scanned GitHub repository.',
-                  language: 'TypeScript',
-                  stars: 25 + idx * 6,
-                  forks: 8 + idx * 2,
-                  url: `https://github.com/${activeUsername}/${q.repoName || ''}`,
-                  detectedTools: q.expectedConcepts ? q.expectedConcepts.slice(0, 3) : ['TypeScript', 'GitHub']
-                }))
-              }));
-            }
-          }
-        }
-      } catch (ghErr) {
-        console.warn('GitHub session fetch notice:', ghErr);
+      // 3. Real GitHub data, only from the account this user connected.
+      const gh = await getDeepAudit();
+      const audit = gh.data?.audit;
+      if (audit) {
+        setCandidateData(prev => ({
+          ...prev,
+          username: audit.username,
+          avatarUrl: `https://github.com/${audit.username}.png`,
+          repos: prev.repos.length > 0 ? prev.repos : audit.repositories.filter((r: any) => !r.isPrivate).slice(0, 8).map((r: any) => ({
+            name: r.name,
+            description: r.description,
+            language: r.language,
+            stars: r.stars,
+            forks: r.forks,
+            url: `https://github.com/${r.fullName}`,
+            detectedTools: r.detectedTools || []
+          }))
+        }));
       }
     } catch (e) {
       console.warn('Auto-fetch session details notice:', e);
@@ -277,13 +245,19 @@ export default function PortfolioTemplatesPage() {
   };
 
   const handleDownloadDeployableHTML = (tmplId: string) => {
+    // These three pages are built from strings, so every value is escaped first.
+    const liveData = candidateData;
+    return buildDownload(tmplId, liveData, htmlSafe(liveData));
+  };
+
+  const buildDownload = (tmplId: string, liveData: typeof candidateData, safe: typeof candidateData) => {
     setDownloadedTemplateId(tmplId);
 
     let htmlContent = '';
     const template = templatesList.find(t => t.id === tmplId);
 
     if (template?.selfContained) {
-      htmlContent = exportTemplateHtml(template.component, candidateData);
+      htmlContent = exportTemplateHtml(template.component, liveData);
     } else if (tmplId === 'custom-cyber-glass') {
       // Template 01 - Cyber-Glass Theme
       htmlContent = `<!DOCTYPE html>
@@ -291,7 +265,7 @@ export default function PortfolioTemplatesPage() {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${candidateData.name || 'Developer'} - Cyber-Glass Portfolio</title>
+  <title>${safe.name || 'Developer'} - Cyber-Glass Portfolio</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
@@ -305,23 +279,23 @@ export default function PortfolioTemplatesPage() {
     <header class="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-900/80 p-8 sm:p-10 shadow-2xl backdrop-blur-xl">
       <div class="relative flex flex-col gap-8 md:flex-row md:items-center md:justify-between">
         <div class="flex flex-col gap-6 sm:flex-row sm:items-center">
-          <img src="${candidateData.avatarUrl || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80'}" alt="${candidateData.name}" class="h-28 w-28 rounded-2xl border border-slate-700 object-cover shadow-lg" />
+          ${safe.avatarUrl ? `<img src="${safe.avatarUrl}" alt="${safe.name}" class="h-28 w-28 rounded-2xl border border-slate-700 object-cover shadow-lg" />` : ''}
           <div>
             <div class="mb-3 flex flex-wrap items-center gap-3">
-              <span class="rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-cyan-300">${candidateData.targetRole || 'Software Engineer'}</span>
-              <span class="text-sm text-slate-500">@${candidateData.username || 'candidate'}</span>
+              <span class="rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-cyan-300">${safe.targetRole || 'Software Engineer'}</span>
+              ${safe.username ? `<span class="text-sm text-slate-500">@${safe.username}</span>` : ''}
             </div>
-            <h1 class="text-4xl font-extrabold text-white sm:text-6xl">${candidateData.name || 'Candidate Name'}</h1>
-            <p class="mt-4 max-w-2xl text-base text-slate-400 leading-relaxed">${candidateData.bio || 'Experienced software developer'}</p>
+            <h1 class="text-4xl font-extrabold text-white sm:text-6xl">${safe.name || 'Candidate Name'}</h1>
+            <p class="mt-4 max-w-2xl text-base text-slate-400 leading-relaxed">${safe.bio || 'Experienced software developer'}</p>
             <div class="mt-5 flex flex-wrap gap-4 text-sm text-slate-400 font-mono">
-              <span>📍 ${candidateData.location || 'Remote'}</span>
-              <span>✉️ ${candidateData.email}</span>
+              <span>📍 ${safe.location || 'Remote'}</span>
+              <span>✉️ ${safe.email}</span>
             </div>
           </div>
         </div>
         <div class="flex gap-3 shrink-0">
-          <a href="https://github.com/${candidateData.username}" target="_blank" class="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm font-semibold text-cyan-300 hover:bg-slate-900">GitHub Profile</a>
-          <a href="mailto:${candidateData.email}" class="inline-flex items-center gap-2 rounded-xl bg-cyan-400 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-300">Contact Me</a>
+          ${safe.username ? `<a href="https://github.com/${safe.username}" target="_blank" class="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm font-semibold text-cyan-300 hover:bg-slate-900">GitHub Profile</a>` : ''}
+          <a href="mailto:${safe.email}" class="inline-flex items-center gap-2 rounded-xl bg-cyan-400 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-cyan-300">Contact Me</a>
         </div>
       </div>
     </header>
@@ -330,7 +304,7 @@ export default function PortfolioTemplatesPage() {
       <p class="text-sm font-semibold uppercase tracking-widest text-cyan-300 font-mono">CAPABILITIES</p>
       <h2 class="text-2xl font-bold text-white">Technical Stack (Resume Extracted)</h2>
       <div class="flex flex-wrap gap-3">
-        ${candidateData.skills.map(s => `<span class="rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm text-slate-200">${s}</span>`).join('\n        ')}
+        ${safe.skills.map(s => `<span class="rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm text-slate-200">${s}</span>`).join('\n        ')}
       </div>
     </section>
 
@@ -338,7 +312,7 @@ export default function PortfolioTemplatesPage() {
       <p class="text-sm font-semibold uppercase tracking-widest text-purple-300 font-mono">SELECTED WORK</p>
       <h2 class="text-2xl font-bold text-white">Projects Showcase</h2>
       <div class="grid gap-6 md:grid-cols-2">
-        ${candidateData.repos.map(r => `
+        ${safe.repos.map(r => `
         <article class="flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/80 p-6 backdrop-blur-xl hover:border-purple-400/40 transition">
           <div>
             <h3 class="text-lg font-bold text-white">${r.name}</h3>
@@ -346,9 +320,9 @@ export default function PortfolioTemplatesPage() {
           </div>
           <div class="mt-6 flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono pt-4 border-t border-slate-800">
             <span class="text-cyan-300 font-bold">● ${r.language || 'TypeScript'}</span>
-            <span>⭐ ${r.stars || 12} stars</span>
-            <span>🍴 ${r.forks || 4} forks</span>
-            <a href="${r.url}" target="_blank" class="ml-auto font-bold text-purple-300 hover:underline">View Source &rarr;</a>
+            ${r.stars ? `<span>⭐ ${r.stars} stars</span>` : ''}
+            ${r.forks ? `<span>🍴 ${r.forks} forks</span>` : ''}
+            ${r.url ? `<a href="${r.url}" target="_blank" class="ml-auto font-bold text-purple-300 hover:underline">View Source &rarr;</a>` : ''}
           </div>
         </article>
         `).join('')}
@@ -359,7 +333,7 @@ export default function PortfolioTemplatesPage() {
       <p class="text-sm font-semibold uppercase tracking-widest text-cyan-300 font-mono">CAREER PATH</p>
       <h2 class="text-2xl font-bold text-white">Work Experience</h2>
       <div class="relative space-y-6 before:absolute before:bottom-4 before:left-[11px] before:top-4 before:w-px before:bg-slate-800">
-        ${candidateData.experiences.map(e => `
+        ${safe.experiences.map(e => `
         <article class="relative pl-9">
           <span class="absolute left-0 top-1.5 h-[23px] w-[23px] rounded-full border-4 border-slate-950 bg-cyan-300"></span>
           <div class="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 backdrop-blur-xl space-y-2">
@@ -384,7 +358,7 @@ export default function PortfolioTemplatesPage() {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${candidateData.name || 'Developer'} - Visual Poetry Explorer</title>
+  <title>${safe.name || 'Developer'} - Visual Poetry Explorer</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
@@ -396,30 +370,30 @@ export default function PortfolioTemplatesPage() {
     <div class="bg-gradient-to-r from-orange-600 via-orange-500 to-amber-600 rounded-3xl p-8 md:p-12 shadow-2xl text-white flex flex-col md:flex-row items-center justify-between gap-8">
       <div class="space-y-4">
         <span class="inline-block px-3.5 py-1 bg-black/30 backdrop-blur-md rounded-full text-xs font-mono font-bold uppercase tracking-wider text-orange-200">
-          ${candidateData.targetRole || 'Software Engineer'}
+          ${safe.targetRole || 'Software Engineer'}
         </span>
-        <h1 class="text-4xl md:text-6xl font-black italic font-serif tracking-tight">${candidateData.name || 'Candidate Name'}</h1>
-        <p class="text-base text-white/90 max-w-xl leading-relaxed">${candidateData.bio || 'Creative developer building modern software experiences.'}</p>
+        <h1 class="text-4xl md:text-6xl font-black italic font-serif tracking-tight">${safe.name || 'Candidate Name'}</h1>
+        <p class="text-base text-white/90 max-w-xl leading-relaxed">${safe.bio || 'Creative developer building modern software experiences.'}</p>
         <div class="flex flex-wrap gap-4 text-xs font-mono pt-2">
-          <span>📍 ${candidateData.location || 'Remote'}</span>
-          <span>✉️ ${candidateData.email}</span>
-          <span>🐙 github.com/${candidateData.username}</span>
+          <span>📍 ${safe.location || 'Remote'}</span>
+          <span>✉️ ${safe.email}</span>
+          ${safe.username ? `<span>🐙 github.com/${safe.username}</span>` : ''}
         </div>
       </div>
-      <img src="${candidateData.avatarUrl || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80'}" alt="${candidateData.name}" class="w-36 h-36 md:w-44 md:h-44 rounded-2xl object-cover border-4 border-white/60 shadow-2xl shrink-0 bg-slate-900" />
+      ${safe.avatarUrl ? `<img src="${safe.avatarUrl}" alt="${safe.name}" class="w-36 h-36 md:w-44 md:h-44 rounded-2xl object-cover border-4 border-white/60 shadow-2xl shrink-0 bg-slate-900" />` : ''}
     </div>
 
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
       <div class="bg-slate-900 border border-slate-800 p-5 rounded-2xl text-center space-y-1">
-        <div class="text-3xl font-black text-orange-500">${candidateData.repos.length}</div>
+        <div class="text-3xl font-black text-orange-500">${safe.repos.length}</div>
         <div class="text-xs font-mono text-slate-400">Scanned Projects</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 p-5 rounded-2xl text-center space-y-1">
-        <div class="text-3xl font-black text-orange-500">${candidateData.skills.length}</div>
+        <div class="text-3xl font-black text-orange-500">${safe.skills.length}</div>
         <div class="text-xs font-mono text-slate-400">Tech Stack Skills</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 p-5 rounded-2xl text-center space-y-1">
-        <div class="text-3xl font-black text-orange-500">${candidateData.experiences.length}</div>
+        <div class="text-3xl font-black text-orange-500">${safe.experiences.length}</div>
         <div class="text-xs font-mono text-slate-400">Career Positions</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 p-5 rounded-2xl text-center space-y-1">
@@ -431,7 +405,7 @@ export default function PortfolioTemplatesPage() {
     <section class="space-y-6">
       <h2 class="text-2xl font-bold text-white">📁 Resume Projects Explorer</h2>
       <div class="grid md:grid-cols-2 gap-6">
-        ${candidateData.repos.map(r => `
+        ${safe.repos.map(r => `
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 hover:border-orange-500/80 transition-all flex flex-col justify-between">
           <div class="space-y-2">
             <h3 class="text-lg font-bold text-white">${r.name}</h3>
@@ -442,7 +416,7 @@ export default function PortfolioTemplatesPage() {
           </div>
           <div class="flex justify-between items-center pt-4 border-t border-slate-800 text-xs font-mono">
             <span class="text-orange-400">${r.language}</span>
-            <a href="${r.url}" target="_blank" class="bg-orange-600 hover:bg-orange-500 text-white font-bold px-3 py-1.5 rounded-lg">View Repo &rarr;</a>
+            ${r.url ? `<a href="${r.url}" target="_blank" class="bg-orange-600 hover:bg-orange-500 text-white font-bold px-3 py-1.5 rounded-lg">View Repo &rarr;</a>` : ''}
           </div>
         </div>
         `).join('')}
@@ -452,7 +426,7 @@ export default function PortfolioTemplatesPage() {
     <section class="space-y-6">
       <h2 class="text-2xl font-bold text-white">💼 Career Journey Timeline</h2>
       <div class="space-y-4">
-        ${candidateData.experiences.map(e => `
+        ${safe.experiences.map(e => `
         <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl space-y-2">
           <div class="flex justify-between items-center">
             <h3 class="text-base font-bold text-white">${e.role} <span class="text-orange-400">@ ${e.company}</span></h3>
@@ -473,7 +447,7 @@ export default function PortfolioTemplatesPage() {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${candidateData.name || 'Developer'} - Particle Hero Portfolio</title>
+  <title>${safe.name || 'Developer'} - Particle Hero Portfolio</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
@@ -483,24 +457,24 @@ export default function PortfolioTemplatesPage() {
 <body class="min-h-screen bg-gradient-to-b from-zinc-950 via-zinc-900 to-black text-white p-6 md:p-12 space-y-16">
   <section class="max-w-5xl mx-auto text-center space-y-6 pt-12">
     <span class="inline-block px-4 py-1 rounded-full border border-purple-500/30 bg-purple-500/10 text-xs font-mono font-bold text-purple-300">
-      ${candidateData.targetRole || 'Software Engineer'}
+      ${safe.targetRole || 'Software Engineer'}
     </span>
     <h1 class="text-5xl md:text-7xl font-extrabold text-white">
-      Hi, I'm <span class="bg-gradient-to-r from-purple-400 via-pink-500 to-amber-400 bg-clip-text text-transparent">${candidateData.name || 'Developer'}</span>
+      Hi, I'm <span class="bg-gradient-to-r from-purple-400 via-pink-500 to-amber-400 bg-clip-text text-transparent">${safe.name || 'Developer'}</span>
     </h1>
     <p class="max-w-2xl mx-auto text-base md:text-lg text-zinc-300 leading-relaxed">
-      ${candidateData.bio || 'Crafting digital experiences with backend architecture and innovation.'}
+      ${safe.bio || 'Crafting digital experiences with backend architecture and innovation.'}
     </p>
     <div class="flex justify-center gap-4 pt-4">
-      <a href="mailto:${candidateData.email}" class="px-6 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-bold text-sm shadow-lg">Contact Me</a>
-      <a href="https://github.com/${candidateData.username}" target="_blank" class="px-6 py-3 rounded-xl border border-zinc-700 bg-zinc-900 text-purple-300 font-bold text-sm">GitHub Profile</a>
+      <a href="mailto:${safe.email}" class="px-6 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-bold text-sm shadow-lg">Contact Me</a>
+      ${safe.username ? `<a href="https://github.com/${safe.username}" target="_blank" class="px-6 py-3 rounded-xl border border-zinc-700 bg-zinc-900 text-purple-300 font-bold text-sm">GitHub Profile</a>` : ''}
     </div>
   </section>
 
   <section class="max-w-5xl mx-auto space-y-6">
     <h2 class="text-2xl font-bold text-center text-white">Technical Skills &amp; Proficiency</h2>
     <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-      ${candidateData.skills.map((s, idx) => `
+      ${safe.skills.map((s, idx) => `
       <div class="bg-zinc-800/50 border border-zinc-700/50 p-4 rounded-xl space-y-2">
         <div class="text-xs font-bold text-white">${s}</div>
         <div class="h-2 rounded-full bg-zinc-700 overflow-hidden">
@@ -514,7 +488,7 @@ export default function PortfolioTemplatesPage() {
   <section class="max-w-5xl mx-auto space-y-6">
     <h2 class="text-2xl font-bold text-center text-white">Featured Resume Projects</h2>
     <div class="grid md:grid-cols-3 gap-6">
-      ${candidateData.repos.map(r => `
+      ${safe.repos.map(r => `
       <div class="bg-zinc-800/50 border border-zinc-700/50 rounded-xl p-6 space-y-4 flex flex-col justify-between hover:border-purple-500/50 transition-all">
         <div class="space-y-2">
           <h3 class="text-lg font-bold text-white">${r.name}</h3>
@@ -522,7 +496,7 @@ export default function PortfolioTemplatesPage() {
         </div>
         <div class="pt-4 border-t border-zinc-700/50 flex justify-between items-center text-xs font-mono">
           <span class="text-purple-300">${r.language}</span>
-          <a href="${r.url}" target="_blank" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-500 to-pink-500 text-white font-bold">Repository &rarr;</a>
+          ${r.url ? `<a href="${r.url}" target="_blank" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-500 to-pink-500 text-white font-bold">Repository &rarr;</a>` : ''}
         </div>
       </div>
       `).join('')}
@@ -532,7 +506,7 @@ export default function PortfolioTemplatesPage() {
   <section class="max-w-4xl mx-auto space-y-6">
     <h2 class="text-2xl font-bold text-center text-white">Work Experience</h2>
     <div class="space-y-4">
-      ${candidateData.experiences.map(e => `
+      ${safe.experiences.map(e => `
       <div class="bg-zinc-800/50 border border-zinc-700/50 rounded-xl p-6 space-y-2">
         <h3 class="text-base font-bold text-white">${e.role}</h3>
         <div class="text-xs font-mono text-purple-300">${e.company} | ${e.period}</div>

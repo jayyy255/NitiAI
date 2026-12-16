@@ -46,7 +46,14 @@ app.use(cors({
     origin: checkOrigin,
     credentials: true
 }));
-app.use(express.json());
+// Recordings arrive as base64, so this one route accepts larger bodies.
+app.set('trust proxy', 1); // the host's proxy sits in front; needed for per-address limits
+const { rateLimit } = require('./middleware/rateLimit');
+const aiLimit = rateLimit({ max: 40 });
+app.use(['/api/sarvam', '/api/language-eval', '/api/assistant', '/api/execute'], aiLimit);
+app.use('/api/sarvam/stt', express.json({ limit: '15mb' }));
+app.use('/api/language-eval/speech-to-text', express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '1mb' }));
 
 // Routes
 app.get('/health', (req, res) => {
@@ -111,9 +118,10 @@ app.post('/api/rooms/:roomId/report', async (req, res) => {
 const { codingHelp } = require('./services/llmText');
 app.post('/api/assistant', async (req, res) => {
     const { roomId, playerId, ...question } = req.body || {};
+    if (!findPlayer(roomId, playerId)) return res.status(403).json({ error: 'Join an interview room to use hints.' });
     try {
         const reply = await codingHelp(question);
-        if (roomId && playerId) recordHelp(roomId, playerId, question.mode);
+        recordHelp(roomId, playerId, question.mode);
         res.json({ reply });
     } catch (err) {
         res.status(err.status || 503).json({ error: err.status ? err.message : 'The assistant is busy right now. Please try again in a moment.' });

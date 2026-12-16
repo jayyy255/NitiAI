@@ -68,6 +68,12 @@ interface SkillsData {
     skills: string[];
 }
 
+/** Sign-in header for fetch calls that do not go through apiRequest. */
+export function authHeaders(): Record<string, string> {
+    const token = typeof window === "undefined" ? null : localStorage.getItem("token");
+    return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 // Helper to make authenticated requests
 async function apiRequest<T>(
     endpoint: string,
@@ -263,7 +269,6 @@ export async function getResumeInfo(): Promise<ApiResponse<ResumeInfo>> {
 export interface TailoredResumeResponse {
     tailored_resume_data: ResumeInfo;
     changes_made: string[];
-    match_score_improvement: string;
 }
 
 export async function tailorResume(jobDescription: string): Promise<ApiResponse<TailoredResumeResponse>> {
@@ -273,10 +278,11 @@ export async function tailorResume(jobDescription: string): Promise<ApiResponse<
     });
 }
 
-export async function updateResume(currentData: ResumeInfo, instruction: string, template: string): Promise<ApiResponse<ResumeInfo>> {
+/** save: false keeps the change out of the stored resume (used while editing a tailored draft). */
+export async function updateResume(currentData: ResumeInfo, instruction: string, template: string, save = true): Promise<ApiResponse<ResumeInfo>> {
     return apiRequest<ResumeInfo>("/api/resume/update", {
         method: "POST",
-        body: JSON.stringify({ currentData, instruction, template }),
+        body: JSON.stringify({ currentData, instruction, template, save }),
     });
 }
 
@@ -624,6 +630,26 @@ export async function translateVoiceQuestion(
         body: JSON.stringify({ stepIndex, targetLanguage }),
     });
 }
+
+/** "Mar 2024 – Present" from the date fields a resume entry actually has; empty when it has none. */
+export function period(entry: { start?: string; end?: string; start_date?: string; end_date?: string }): string {
+    const pretty = (d?: string) => {
+        const m = /^(\d{4})-(0[1-9]|1[0-2])/.exec(d || "");
+        return m ? `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m[2]) - 1]} ${m[1]}` : d || "";
+    };
+    return [pretty(entry.start || entry.start_date), pretty(entry.end || entry.end_date)].filter(Boolean).join(" – ");
+}
+
+export const getGithubStatus = () =>
+    apiRequest<{ connected: boolean; expired: boolean; username: string | null }>("/api/github/check-status");
+
+/** Returns GitHub's consent page for the signed-in user. */
+export const startGithubConnect = () => apiRequest<{ url: string }>("/api/github/auth/start", { method: "POST" });
+
+export const completeGithubConnect = (code: string, state: string) =>
+    apiRequest<{ username: string }>("/api/github/auth/complete", { method: "POST", body: JSON.stringify({ code, state }) });
+
+export const disconnectGithub = () => apiRequest<{ success: boolean }>("/api/github/disconnect", { method: "POST" });
 
 export async function getDeepAudit(username?: string): Promise<ApiResponse<any>> {
     const param = username ? `?username=${encodeURIComponent(username)}` : "";

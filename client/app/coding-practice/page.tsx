@@ -4,7 +4,8 @@ import { useState } from "react"
 import { DynamicNavbar } from "@/components/dynamic-navbar"
 import { ProtectedRoute } from "@/components/protected-route"
 import CodingArena from "@/components/interview/CodingArena"
-import { generateCodingQuestions, FALLBACK_QUESTIONS, DSAQuestion } from "@/lib/dsa-service"
+import { generateCodingQuestions, DSAQuestion } from "@/lib/dsa-service"
+import { toaster } from "@/lib/toaster"
 import { Spinner } from "@/components/ui/spinner"
 import "@/app/dashboard/dashboard.css"
 import { Code2, ArrowRight, Sparkles, Cpu, Layers, ArrowLeft } from "lucide-react"
@@ -78,17 +79,11 @@ export default function CodingPracticePage() {
     setLoadingTrackId(track.id);
     setSelectedTrack(track);
     try {
-        const newQuestions = await generateCodingQuestions(track.domain, "Medium", track.topics[0]);
-        if (newQuestions && newQuestions.length > 0) {
-            setQuestions(newQuestions);
-        } else {
-            setQuestions(FALLBACK_QUESTIONS);
-        }
-    } catch (error) {
-        console.warn("Falling back to curated questions:", error);
-        setQuestions(FALLBACK_QUESTIONS);
-    } finally {
+        setQuestions(await generateCodingQuestions(track.domain, "Medium", track.topics[0]));
         setSessionStarted(true);
+    } catch (error: any) {
+        toaster.create({ title: "Could not start", description: error.message, type: "error" });
+    } finally {
         setLoadingTrackId(null);
     }
   };
@@ -180,7 +175,7 @@ export default function CodingPracticePage() {
              </div>
            ) : (
                /* Coding Arena Container with Top Control Bar */
-               <div className="flex flex-col gap-4 h-[calc(100vh-130px)]">
+               <div className="flex flex-col gap-4 lg:h-[calc(100dvh-150px)] lg:min-h-[560px]">
                    <div className="flex items-center justify-between px-2">
                      <button
                        onClick={resetTrackSelection}
@@ -193,14 +188,8 @@ export default function CodingPracticePage() {
                      </span>
                    </div>
 
-                   <div className="flex-1 rounded-3xl overflow-hidden border border-[#e8e1da] shadow-sm bg-white">
-                       <CodingArena 
-                         problems={questions} 
-                         initialIsDarkMode={false}
-                         onFinishCoding={(code) => {
-                            console.log("Finished coding session:", code);
-                         }}
-                       />
+                   <div className="lg:min-h-0 flex-1 rounded-3xl overflow-hidden border border-[#e8e1da] shadow-sm bg-white">
+                       <CodingArena problems={questions} onExit={resetTrackSelection} />
                    </div>
                </div>
            )}

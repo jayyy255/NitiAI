@@ -1,5 +1,6 @@
 "use client"
 
+import { avatarOf, safeUrl } from "./shared"
 import { Search, ChevronRight, Menu, X, Globe, Youtube, Instagram, Facebook, Twitter, Github, Mail, MapPin, Code2, Folder, FileCode } from "lucide-react"
 import { useState } from "react"
 
@@ -39,17 +40,17 @@ export default function SecondPortfolioTemplate({ data }: TemplateProps) {
   const portfolioData = {
     "Featured Repositories": reposList.map((r) => ({
       name: r.name,
-      thumbnail: data?.avatarUrl || "https://github.com/octocat.png",
-      size: `${r.stars} Stars`,
+      thumbnail: avatarOf(data),
+      size: r.stars ? `${r.stars} Stars` : "Project",
       created: r.language || "Code",
       client: r.detectedTools?.slice(0, 2).join(", ") || "Open Source",
       tags: r.detectedTools?.join(", ") || "Project",
-      url: r.url,
+      url: safeUrl(r.url) || "#",
       description: r.description
     })),
     "Skills & Tech Stack": skillsList.map((s) => ({
       name: s,
-      thumbnail: data?.avatarUrl || "https://github.com/octocat.png",
+      thumbnail: avatarOf(data),
       size: "Proficient",
       created: "2026",
       client: "Core Competency",
@@ -59,7 +60,7 @@ export default function SecondPortfolioTemplate({ data }: TemplateProps) {
     })),
     "Work Experience": experiencesList.map((e) => ({
       name: `${e.role} @ ${e.company}`,
-      thumbnail: data?.avatarUrl || "https://github.com/octocat.png",
+      thumbnail: avatarOf(data),
       size: e.period,
       created: e.period,
       client: e.company,
@@ -97,7 +98,7 @@ export default function SecondPortfolioTemplate({ data }: TemplateProps) {
             <div className="space-y-6">
               <div>
                 <span className="inline-block px-3.5 py-1 rounded-full bg-orange-950 border border-orange-800 text-orange-400 text-xs font-mono font-bold mb-3">
-                  @{data?.username || "candidate"}
+                  {data?.username ? `@${data.username}` : data?.name}
                 </span>
                 <h1 className="text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight text-white leading-tight">
                   {data?.name || "Developer Portfolio"}
@@ -177,7 +178,7 @@ export default function SecondPortfolioTemplate({ data }: TemplateProps) {
                 {/* Candidate Avatar Image */}
                 <div className="flex items-end justify-between pt-4 border-t border-white/20">
                   <img
-                    src={data?.avatarUrl || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80"}
+                    src={avatarOf(data)}
                     onError={(e) => {
                       (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80";
                     }}

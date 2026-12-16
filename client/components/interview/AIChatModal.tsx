@@ -1,174 +1,108 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Copy, Eye, Send, Sparkles, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Input } from '@/components/ui/input';
-import { Send, Bot, User, Sparkles, X } from 'lucide-react';
-import { Spinner } from '@/components/ui/spinner';
-import ReactMarkdown from 'react-markdown';
-import { motion, AnimatePresence } from 'framer-motion';
+import { toaster } from '@/lib/toaster';
+import { authHeaders } from '@/lib/api';
 
-interface Message {
-  role: 'user' | 'ai';
-  content: string;
-  timestamp: Date;
-}
+interface Message { role: 'user' | 'assistant'; content: string }
 
 interface AIChatModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentCode: string;
+  language: string;
   problem: any;
 }
 
-export default function AIChatModal({ isOpen, onClose, currentCode, problem }: AIChatModalProps) {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: 'ai',
-      content: "👋 Hi! I'm your AI coding assistant. Stuck on a problem? Ask me for a hint, explanation, or help with debugging!",
-      timestamp: new Date()
-    }
-  ]);
+/** Splits a reply into text and fenced code, dropping stray markdown markers from the text. */
+const parts = (content: string) => content.split(/(```[\s\S]*?```)/g).filter((p) => p.trim()).map((p) => {
+  const code = /^```[\w+#-]*\n?([\s\S]*?)```$/.exec(p.trim());
+  return code ? { code: code[1].trimEnd() } : { text: p.replace(/\*\*|__|^#+\s*/gm, '').trim() };
+});
+
+export default function AIChatModal({ isOpen, onClose, currentCode, language, problem }: AIChatModalProps) {
+  const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmReveal, setConfirmReveal] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
 
-  const scrollToBottom = () => {
-    scrollRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  };
-
+  useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [messages, loading]);
   useEffect(() => {
-    scrollToBottom();
-    // Retry after render/animation
-    const timeoutId = setTimeout(scrollToBottom, 300);
-    return () => clearTimeout(timeoutId);
-  }, [messages, isLoading]);
+    if (!isOpen) return;
+    field.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
-  const handleSend = async () => {
-    if (!input.trim() || isLoading) return;
+  if (!isOpen) return null;
 
-    const userMsg: Message = { role: 'user', content: input, timestamp: new Date() };
-    setMessages(prev => [...prev, userMsg]);
-    setInput('');
-    setIsLoading(true);
-
+  const ask = async (mode: 'hint' | 'reveal', question: string) => {
+    if (loading) return;
+    const history: Message[] = [...messages, { role: 'user', content: question }];
+    setMessages(history); setInput(''); setError(''); setConfirmReveal(false); setLoading(true);
     try {
-      const apiKey = process.env.NEXT_PUBLIC_OPENROUTER_API_KEY;
-      
-      const context = `
-        You are an expert coding interview mentor.
-        The user is solving this problem: ${problem?.title}
-        Description: ${problem?.description}
-        Current Code:
-        \`\`\`
-        ${currentCode}
-        \`\`\`
-        
-        Answer the user's question concisely. Do not give the full solution unless explicitly asked. Focus on guiding them.
-      `;
-
-      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": window.location.origin,
-        },
-        body: JSON.stringify({
-          model: "google/gemma-4-26b-a4b-it:free",
-          messages: [
-             { role: "system", content: context },
-             { role: "user", content: input }
-          ]
-        }),
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || ''}/api/coding/assist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ mode, messages: history, code: currentCode, language, problem: { title: problem?.title, description: problem?.description } }),
       });
-
-      const data = await response.json();
-      const aiResponse = data.choices?.[0]?.message?.content || "I'm having trouble connecting right now. Please try again.";
-
-      const aiMsg: Message = { role: 'ai', content: aiResponse, timestamp: new Date() };
-      setMessages(prev => [...prev, aiMsg]);
-    } catch (error) {
-      console.error(error);
-      setMessages(prev => [...prev, { role: 'ai', content: "Sorry, I encountered an error. Please check your connection.", timestamp: new Date() }]);
-    } finally {
-      setIsLoading(false);
-    }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'The assistant is unavailable right now.');
+      setMessages([...history, { role: 'assistant', content: data.reply }]);
+    } catch (err: any) {
+      // Put the question back so it can be sent again.
+      setMessages(messages); if (mode === 'hint') setInput(question);
+      setError(err.message === 'Failed to fetch' ? 'Could not reach the assistant. Check your connection.' : err.message);
+    } finally { setLoading(false); }
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-[500px] h-[600px] flex flex-col p-0 overflow-hidden bg-background/95 backdrop-blur-xl border-border">
-        <DialogHeader className="p-4 border-b border-border bg-muted/20">
-          <div className="flex items-center gap-2">
-            <div className="p-2 bg-primary/10 rounded-lg">
-                <Sparkles className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-                <DialogTitle>AI Assistant</DialogTitle>
-                <DialogDescription>Get help with your code</DialogDescription>
-            </div>
-          </div>
-        </DialogHeader>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div role="dialog" aria-modal="true" aria-label="Hints" className="relative flex h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white text-slate-900 shadow-2xl">
+        <header className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <h2 className="flex items-center gap-2 text-base font-semibold"><Sparkles className="h-5 w-5 text-orange-600" /> Hints</h2>
+          <button onClick={onClose} aria-label="Close" className="grid h-10 w-10 place-items-center rounded-xl text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+        </header>
 
-        <ScrollArea className="flex-1 p-4">
-          <div className="space-y-4">
-            {messages.map((msg, idx) => (
-              <motion.div
-                key={idx}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className={`flex gap-3 ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}
-              >
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
-                  msg.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
-                }`}>
-                  {msg.role === 'user' ? <User size={14} /> : <Bot size={14} />}
+        <div ref={scroller} className="flex-1 space-y-4 overflow-y-auto p-5 text-sm leading-relaxed" aria-live="polite">
+          {messages.length === 0 && <p className="text-slate-600">Ask about the problem or your code. You get hints first, not the full answer.</p>}
+          {messages.map((m, i) => (
+            <div key={i} className={`max-w-[92%] space-y-3 rounded-2xl px-4 py-3 ${m.role === 'user' ? 'ml-auto w-fit bg-slate-900 text-white' : 'bg-slate-100'}`}>
+              {parts(m.content).map((p, k) => p.code !== undefined ? (
+                <div key={k} className="relative">
+                  <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 pr-12 font-mono text-xs text-slate-100">{p.code}</pre>
+                  <button aria-label="Copy code" onClick={() => navigator.clipboard.writeText(p.code!).then(() => toaster.create({ title: 'Copied', type: 'success' }), () => {})} className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-lg text-slate-300 hover:bg-slate-700"><Copy size={14} /></button>
                 </div>
-                <div className={`max-w-[80%] rounded-2xl p-3 text-sm ${
-                  msg.role === 'user' 
-                    ? 'bg-primary text-primary-foreground rounded-tr-sm' 
-                    : 'bg-muted rounded-tl-sm'
-                }`}>
-                  <ReactMarkdown>
-                    {msg.content}
-                  </ReactMarkdown>
-                </div>
-              </motion.div>
-            ))}
-            {isLoading && (
-               <div className="flex gap-3">
-                  <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center shrink-0">
-                      <Bot size={14} />
-                  </div>
-                  <div className="bg-muted rounded-2xl p-3 rounded-tl-sm flex items-center gap-2">
-                      <Spinner size="sm" className="opacity-50" />
-                      <span className="text-xs opacity-50">Thinking...</span>
-                  </div>
-               </div>
-            )}
-            <div ref={scrollRef} className="h-px w-full" />
-          </div>
-        </ScrollArea>
-
-        <div className="p-4 border-t border-border bg-background">
-          <div className="flex gap-2">
-            <Input 
-              value={input} 
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-              placeholder="Ask a question..."
-              disabled={isLoading}
-              className="bg-muted/50 border-input focus-visible:ring-primary"
-            />
-            <Button size="icon" onClick={handleSend} disabled={isLoading || !input.trim()}>
-              <Send size={16} />
-            </Button>
-          </div>
+              ) : <p key={k} className="whitespace-pre-wrap">{p.text}</p>)}
+            </div>
+          ))}
+          {loading && <p className="text-slate-500">Thinking...</p>}
+          {error && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-red-800">{error}</p>}
         </div>
-      </DialogContent>
-    </Dialog>
+
+        <footer className="space-y-3 border-t border-slate-200 p-4">
+          {confirmReveal ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-100 px-4 py-3 text-sm text-amber-950">
+              Try a hint first? You will learn more from solving it yourself.
+              <span className="flex gap-2">
+                <Button variant="outline" onClick={() => setConfirmReveal(false)} className="h-9 rounded-xl border-amber-700 bg-transparent text-xs text-amber-950 hover:bg-amber-200">Cancel</Button>
+                <Button onClick={() => ask('reveal', 'Show me the full solution.')} className="h-9 rounded-xl bg-amber-900 text-xs text-white hover:bg-amber-950">Show solution</Button>
+              </span>
+            </div>
+          ) : <button onClick={() => setConfirmReveal(true)} disabled={loading} className="flex min-h-9 items-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 disabled:opacity-50"><Eye size={14} /> Show the solution</button>}
+          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (input.trim()) ask('hint', input.trim()); }}>
+            <input ref={field} value={input} onChange={(e) => setInput(e.target.value)} maxLength={2000} aria-label="Your question" placeholder="What should I think about first?" className="h-12 min-w-0 flex-1 rounded-xl border border-slate-300 px-4 text-sm focus:border-orange-600 focus:outline-none" />
+            <Button type="submit" disabled={loading || !input.trim()} aria-label="Send" className="h-12 w-12 rounded-xl bg-orange-600 p-0 text-white hover:bg-orange-700"><Send size={17} /></Button>
+          </form>
+        </footer>
+      </div>
+    </div>
   );
 }
