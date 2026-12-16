@@ -38,6 +38,7 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   const speechStartedRef = useRef(false)
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const recordingStartedAtRef = useRef(0)
+  const startingRef = useRef(false)
 
   // Cleanup on unmount
   useEffect(() => {
@@ -98,6 +99,9 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   }, [])
 
   const startRecording = useCallback(async () => {
+    if (startingRef.current) return // still waiting for the microphone
+    startingRef.current = true
+    discardOnStopRef.current = false
     try {
       setError(null)
       setAudioBlob(null)
@@ -164,6 +168,8 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
         // Stop all tracks
         stream.getTracks().forEach((track) => track.stop())
+        analyserRef.current = null
+        audioContext.close().catch(() => undefined)
       }
 
       // Start recording with 250ms time slices
@@ -178,7 +184,9 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
 
         // Auto-stop at max duration
         if (elapsed >= MAX_DURATION) {
-          mediaRecorder.stop()
+          // Nothing was said: drop the silence instead of sending it.
+          if (!speechStartedRef.current) discardOnStopRef.current = true
+          if (mediaRecorder.state !== "inactive") mediaRecorder.stop()
           if (timerRef.current) clearInterval(timerRef.current)
         }
       }, 100)
@@ -189,6 +197,8 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
           ? "Microphone access denied. Please allow microphone access in your browser settings."
           : "Failed to access microphone. Please check your device settings."
       )
+    } finally {
+      startingRef.current = false
     }
   }, [monitorAudioLevel])
 
@@ -207,8 +217,8 @@ export function useVoiceRecorder(): UseVoiceRecorderReturn {
   }, [])
 
   const cancelRecording = useCallback(() => {
-    discardOnStopRef.current = true
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      discardOnStopRef.current = true
       mediaRecorderRef.current.stop()
     }
     if (timerRef.current) {

@@ -71,13 +71,25 @@ def _loc_parts(loc: str | None) -> list[str]:
     return [p.strip().lower() for p in re.split(r"[,/|-]", loc or "") if p.strip()]
 
 
+def is_remote(job: Job) -> bool:
+    return bool(job.remote or _REMOTE.search(f"{job.location or ''} {job.title}"))
+
+
+def title_matches(role: str, title: str) -> bool:
+    """Whether a job title is this kind of role: it has every distinctive word of the role."""
+    want = (_tokens(role) - _GENERIC) or _tokens(role)
+    if want == {"data"}:
+        want = _tokens(role)  # "data engineer" and "data analyst" differ only in the common word
+    return bool(want) and want <= _tokens(title)
+
+
 def location_component(profile: Profile, job: Job) -> tuple[float, str]:
-    job_remote = job.remote or bool(_REMOTE.search(f"{job.location or ''} {job.title}"))
+    job_remote = is_remote(job)
     wants_remote = profile.work_mode == "remote"
     if job_remote:
         return 1.0, "remote role"
     if wants_remote:
-        return 0.35, "you prefer remote; this role is on-site/hybrid"
+        return 0.0, "you prefer remote; this role is on-site/hybrid"
     targets = [profile.location, *profile.preferred_locations]
     targets = [t for t in targets if t]
     if not targets:

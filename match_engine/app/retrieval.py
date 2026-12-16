@@ -16,7 +16,7 @@ from .config import get_settings
 from .embeddings import embed
 from .models import Job, Profile, ScoredJob
 from .rerank import rerank_scores
-from .scoring import score_job
+from .scoring import is_remote, score_job
 
 _TERM = re.compile(r"[a-z0-9]+")
 _STOP = {"and", "or", "the", "a", "an", "of", "for", "in", "at", "to", "with", "on", "is", "are", "be",
@@ -187,6 +187,13 @@ def search(backend: Backend, profile: Profile | None, query: str | None = None, 
         ranked = rrf([lex, vec], s.rrf_k)
     ranked = ranked[: max(s.rerank_top_n, k)] if mode == "hybrid_rerank" else ranked[:k]
 
+    remote_first = profile.work_mode == "remote" and not location and not remote_only and mode == "hybrid_rerank"
+    if remote_first:
+        # Make sure remote jobs reach the ranking even when on-site ones match the words better.
+        rem = rrf([backend.bm25(kw_text, pool_n, None, True), backend.vector(qvec, pool_n, None, True)], s.rrf_k)
+        have = {d for d, _ in ranked}
+        ranked = [*ranked, *[(d, x) for d, x in rem[:k] if d not in have]]
+
     ids = [d for d, _ in ranked]
     jobs = backend.get_jobs(ids)
     ids = [d for d in ids if d in jobs]
@@ -220,4 +227,7 @@ def search(backend: Backend, profile: Profile | None, query: str | None = None, 
         else:
             # recommendations: blended match score (cross-encoder + skills + location + prefs + experience)
             results.sort(key=lambda r: (-r.match.score, -(r.retrieval["rrf"] or 0)))
+        if remote_first:
+            # A remote-only preference is a requirement: on-site jobs only fill the end of the list.
+            results.sort(key=lambda r: not is_remote(r.job))
     return results[:k]

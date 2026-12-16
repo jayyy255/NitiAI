@@ -4,15 +4,16 @@ import { DynamicNavbar } from "@/components/dynamic-navbar"
 import { ProtectedRoute } from "@/components/protected-route"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Brain, Sparkles, TrendingUp, CheckCircle2, Clock, Target, BarChart3 } from "lucide-react"
+import { Brain, Sparkles } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import { useState, useEffect } from "react"
 import { generateRoadmap, getRoadmap, getMilestones, getTasks, getProgress } from "@/lib/plannerApi"
 import { RoadmapTimeline } from "@/components/ai-planner/RoadmapTimeline"
 import { TaskKanban } from "@/components/ai-planner/TaskKanban"
 import { ProgressDashboard } from "@/components/ai-planner/ProgressDashboard"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { toast } from "sonner"
 import "@/app/dashboard/dashboard.css"
 
 interface Roadmap {
@@ -53,43 +54,52 @@ export default function AIPlannerPage() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [milestones, setMilestones] = useState<Milestone[]>([])
   const [progress, setProgress] = useState<any>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [activeTab, setActiveTab] = useState("kanban")
 
   useEffect(() => {
-    loadPlannerData()
+    loadPlannerData(true)
   }, [])
 
-  const loadPlannerData = async () => {
-    setLoading(true)
+  // Only the first load shows the page spinner; later refreshes keep the board in place.
+  const loadPlannerData = async (first = false) => {
+    if (first) setLoading(true)
     try {
       const roadmapRes = await getRoadmap()
-      if (roadmapRes.data?.roadmap) {
-        setRoadmap(roadmapRes.data.roadmap)
+      if (roadmapRes.roadmap) {
         const [milestonesRes, tasksRes, progressRes] = await Promise.all([
           getMilestones(),
           getTasks(),
           getProgress()
         ])
-        if (milestonesRes.data?.milestones) setMilestones(milestonesRes.data.milestones)
-        if (tasksRes.data?.tasks) setTasks(tasksRes.data.tasks)
-        if (progressRes.data) setProgress(progressRes.data)
+        setMilestones(milestonesRes.milestones || [])
+        setTasks(tasksRes.tasks || [])
+        setProgress(progressRes.progress)
       }
+      setRoadmap(roadmapRes.roadmap)
+      setLoadFailed(false)
     } catch (e) {
       console.warn("Planner data load error:", e)
+      if (first) setLoadFailed(true)
+      else toast.error("Could not refresh your roadmap.")
     } finally {
       setLoading(false)
     }
   }
 
   const handleGenerateRoadmap = async () => {
+    setConfirming(false)
     setGenerating(true)
     try {
-      await generateRoadmap()
+      const result = await generateRoadmap()
       await loadPlannerData()
+      if (result.source === "template") toast.info("The AI is busy, so this is our standard roadmap for your level.")
+      else toast.success("Your new roadmap is ready.")
     } catch (e) {
-      console.error("Roadmap generation error:", e)
+      toast.error(e instanceof Error ? e.message : "Could not create a roadmap. Please try again.")
     } finally {
       setGenerating(false)
     }
@@ -109,30 +119,41 @@ export default function AIPlannerPage() {
                 <h1 className="mt-3 text-3xl font-bold text-[#171716]">Learning Roadmap</h1>
                 <p className="mt-1 text-sm text-[#77716b]">Personalized milestone planning tailored to your career goal.</p>
               </div>
-              <Button onClick={handleGenerateRoadmap} disabled={generating} className="bg-[#ef4a18] hover:bg-[#d93d10] text-white font-bold rounded-xl text-xs px-5 py-2.5">
+              <Button onClick={() => roadmap ? setConfirming(true) : handleGenerateRoadmap()} disabled={generating || loading || loadFailed} className="bg-[#ef4a18] hover:bg-[#d93d10] text-white font-bold rounded-xl text-xs px-5 py-2.5">
                 {generating ? <Spinner className="size-4 mr-2" /> : <Sparkles className="size-4 mr-2" />}
-                Generate AI Roadmap
+                {generating ? "Creating, up to a minute..." : roadmap ? "New Roadmap" : "Generate AI Roadmap"}
               </Button>
             </div>
 
             {loading ? (
               <div className="flex justify-center p-12"><Spinner className="size-8 text-[#ef4a18]" /></div>
+            ) : loadFailed ? (
+              <Card className="p-12 text-center space-y-4">
+                <h3 className="text-lg font-bold text-[#171716]">Your roadmap could not be loaded</h3>
+                <Button onClick={() => loadPlannerData(true)} className="mx-auto">Try again</Button>
+              </Card>
             ) : roadmap ? (
+              <>
+              <div>
+                <h2 className="text-xl font-bold text-[#171716]">{roadmap.title}</h2>
+                {roadmap.description && <p className="mt-1 max-w-3xl text-sm text-[#77716b]">{roadmap.description}</p>}
+              </div>
               <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
                 <TabsList className="bg-white border border-[#e8e1da] rounded-xl p-1">
-                  <TabsTrigger value="kanban" className="rounded-lg text-xs font-bold">Kanban Tasks</TabsTrigger>
-                  <TabsTrigger value="timeline" className="rounded-lg text-xs font-bold">Timeline Milestones</TabsTrigger>
-                  <TabsTrigger value="progress" className="rounded-lg text-xs font-bold">Progress Analytics</TabsTrigger>
+                  <TabsTrigger value="kanban" className="rounded-lg text-xs font-bold">Tasks</TabsTrigger>
+                  <TabsTrigger value="timeline" className="rounded-lg text-xs font-bold">Timeline</TabsTrigger>
+                  <TabsTrigger value="progress" className="rounded-lg text-xs font-bold">Progress</TabsTrigger>
                 </TabsList>
-                <TabsContent value="kanban"><TaskKanban tasks={tasks} onTaskUpdated={loadPlannerData} /></TabsContent>
-                <TabsContent value="timeline"><RoadmapTimeline milestones={milestones} /></TabsContent>
-                <TabsContent value="progress"><ProgressDashboard progress={progress} /></TabsContent>
+                <TabsContent value="kanban"><TaskKanban tasks={tasks} onUpdate={loadPlannerData} /></TabsContent>
+                <TabsContent value="timeline"><RoadmapTimeline milestones={milestones} tasks={tasks} /></TabsContent>
+                <TabsContent value="progress"><ProgressDashboard progress={progress} tasks={tasks} onUpdate={loadPlannerData} onNewRoadmap={() => setConfirming(true)} /></TabsContent>
               </Tabs>
+              </>
             ) : (
               <Card className="p-12 text-center border-[#e8e1da] rounded-3xl space-y-4">
                 <Brain className="size-12 mx-auto text-[#ef4a18]" />
                 <h3 className="text-lg font-bold text-[#171716]">No active roadmap generated yet</h3>
-                <p className="text-xs text-[#77716b]">Click below to create your personalized learning roadmap powered by Sarvam AI.</p>
+                <p className="text-xs text-[#77716b]">Click below to create your personalized learning roadmap from your career goal and skills.</p>
                 <Button onClick={handleGenerateRoadmap} disabled={generating} className="bg-[#ef4a18] hover:bg-[#d93d10] text-white font-bold rounded-xl text-xs px-6 py-2.5">
                   Generate First AI Roadmap
                 </Button>
@@ -140,6 +161,20 @@ export default function AIPlannerPage() {
             )}
           </div>
         </main>
+        <AlertDialog open={confirming} onOpenChange={setConfirming}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Replace your roadmap?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This deletes your current tasks, notes and progress ({progress?.completed_tasks || 0} of {tasks.length} tasks completed) and creates a new roadmap.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep current</AlertDialogCancel>
+              <AlertDialogAction onClick={handleGenerateRoadmap}>Replace</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </ProtectedRoute>
   )

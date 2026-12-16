@@ -44,7 +44,7 @@ const SUPPORTED_LANGUAGES = [
   { code: 'bn-IN', label: 'Bengali (বাংলা)' },
   { code: 'pa-IN', label: 'Punjabi (ਪੰਜਾਬੀ)' },
   { code: 'ml-IN', label: 'Malayalam (മലയാളം)' },
-  { code: 'or-IN', label: 'Odia (ଓଡ଼ିଆ)' }
+  { code: 'od-IN', label: 'Odia (ଓଡ଼ିଆ)' }
 ];
 
 export default function LanguageBridgeModal({

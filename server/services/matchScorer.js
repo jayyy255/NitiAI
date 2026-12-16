@@ -86,7 +86,7 @@ function scoreJob(profile, job) {
   const remote = Boolean(job.remote) || /remote|work from home|wfh/.test(jobLoc);
   let location = 0.6;
   if (remote) location = 1;
-  else if (profile.work_mode === "remote") location = 0.35;
+  else if (profile.work_mode === "remote") location = 0;
   else if (profile.location && jobLoc) {
     const city = profile.location.split(",")[0].trim().toLowerCase();
     location = jobLoc.includes(city) ? 1 : 0.2;

@@ -58,6 +58,8 @@ const htmlSafe = <T,>(value: T, key = ''): T => {
   return value;
 };
 
+const TEMPLATE_KEY = "niti_portfolio_template";
+
 export default function PortfolioTemplatesPage() {
   const [mounted, setMounted] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
@@ -161,6 +163,8 @@ export default function PortfolioTemplatesPage() {
 
   useEffect(() => {
     setMounted(true);
+    const saved = localStorage.getItem(TEMPLATE_KEY);
+    if (saved && templatesList.some((t) => t.id === saved)) setSelectedTemplateId(saved);
     fetchUserAndResumeInfo();
   }, []);
 
@@ -603,7 +607,7 @@ export default function PortfolioTemplatesPage() {
                     </Button>
 
                     <Button
-                      onClick={() => setSelectedTemplateId(tmpl.id)}
+                      onClick={() => { setSelectedTemplateId(tmpl.id); localStorage.setItem(TEMPLATE_KEY, tmpl.id) }}
                       className={`font-bold text-xs px-5 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-sm ${
                         isSelected
                           ? 'bg-[#ef4a18] text-white shadow-[#ef4a18]/20 font-extrabold'

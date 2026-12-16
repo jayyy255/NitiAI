@@ -1,7 +1,6 @@
 const axios = require("axios");
 const FormData = require("form-data");
 const { spawn } = require("child_process");
-const pool = require("../config/dbConfig");
 
 const SARVAM_API_KEY = process.env.SARVAM_API_KEY;
 const SARVAM_BASE_URL = "https://api.sarvam.ai";
@@ -71,6 +70,7 @@ const INTERVIEW_STEPS = [
 class VoiceResumeService {
   constructor() {
     this.apiKey = SARVAM_API_KEY;
+    this.questionCache = new Map();
     if (!this.apiKey) {
       console.warn("⚠️ SARVAM_API_KEY not set — voice resume features will use fallback mock");
     }
@@ -113,10 +113,10 @@ class VoiceResumeService {
       const response = await axios.post(
         `${SARVAM_BASE_URL}/translate`,
         {
-          input: text,
+          input: text.slice(0, 1000), // mayura's limit
           source_language_code: sourceLang,
           target_language_code: targetLang,
-          speaker_gender: "female",
+          speaker_gender: "Female",
           mode: "formal",
           model: "mayura:v1"
         },
@@ -129,40 +129,6 @@ class VoiceResumeService {
     } catch (error) {
       console.warn("⚠️ Sarvam Translation Notice:", error.message);
       return { translatedText: text };
-    }
-  }
-
-  /**
-   * Internal Chat Completion helper using Sarvam-105b
-   */
-  async chatCompletion(messages, options = {}) {
-    if (!this.apiKey) {
-      return { text: "{}" };
-    }
-    try {
-      const response = await axios.post(
-        `${SARVAM_BASE_URL}/v1/chat/completions`,
-        {
-          model: "sarvam-105b",
-          messages: messages,
-          temperature: options.temperature || 0.2,
-          // reasoning tokens count against max_tokens; 500 left nothing for the answer
-          max_tokens: 4096,
-        },
-        {
-          headers: this.getHeaders(),
-          timeout: 60000,
-        }
-      );
-      const choice = response.data.choices[0];
-      if (!choice?.message?.content) {
-        console.warn(`⚠️ Sarvam returned empty content (finish_reason=${choice?.finish_reason})`);
-      }
-      const content = choice?.message?.content || "{}";
-      return { text: content };
-    } catch (error) {
-      console.warn("⚠️ Sarvam Chat Completion Notice:", error.message);
-      return { text: "{}" };
     }
   }
 
@@ -217,31 +183,11 @@ class VoiceResumeService {
       const errorMsg = error.response?.data?.error?.message || error.message || "";
       console.warn("⚠️ STT Notice:", error.response?.data || error.message);
 
-      if (errorMsg.includes("Audio duration exceeds the maximum limit") || errorMsg.includes("30 seconds")) {
-        return {
-          transcript: "Recording exceeded the 30-second single audio limit. Please keep verbal answers under 25 seconds per turn.",
-          languageCode: languageCode === "unknown" ? "en-IN" : languageCode,
-        };
-      }
-
-      if (errorMsg.includes("Failed to read the file") || errorMsg.includes("audio format")) {
-        return {
-          transcript: "Audio format notice during speech processing. Please try recording again or speak clearly into the microphone.",
-          languageCode: languageCode === "unknown" ? "en-IN" : languageCode,
-        };
-      }
-
-      if (error.code === 'ENOTFOUND') {
-        return {
-          transcript: "Network connection notice. Direct transcript fallback active.",
-          languageCode: languageCode === "unknown" ? "en-IN" : languageCode,
-        };
-      }
-
-      return {
-        transcript: "Voice recording received.",
-        languageCode: languageCode === "unknown" ? "en-IN" : languageCode,
-      };
+      // Never return a made-up transcript: it would end up in the person's resume.
+      const tooLong = /duration exceeds|30 seconds/i.test(errorMsg);
+      throw Object.assign(new Error(tooLong
+        ? "That recording was too long. Please keep each answer under 25 seconds."
+        : "I could not understand that recording. Please try again, or type your answer."), { status: 422 });
     }
   }
 
@@ -278,77 +224,17 @@ class VoiceResumeService {
     }
   }
 
-  async extractResumeDetails(transcript, currentSection, existingDetails = {}, languageCode = "en-IN") {
-    try {
-      const systemPrompt = `You are a professional resume parser. Extract resume details from the user's spoken response.
-Current Section: ${currentSection}
-User Response: "${transcript}"
-Existing Details: ${JSON.stringify(existingDetails)}
-
-Return ONLY a JSON object with extracted fields for the current section. Do not include markdown code blocks.`;
-
-      const messages = [{ role: "system", content: systemPrompt }];
-      const result = await this.chatCompletion(messages, { temperature: 0.2 });
-
-      let parsed = {};
-      try {
-        const clean = result.text.replace(/```json\n?|\n?```/g, "").trim();
-        parsed = JSON.parse(clean);
-      } catch (e) {
-        console.warn("Could not parse extracted JSON, using raw text fallback");
-        parsed = { [currentSection]: transcript };
-      }
-
-      return { ...existingDetails, ...parsed };
-    } catch (error) {
-      console.warn("Extract resume details warning:", error.message);
-      return existingDetails;
+  /** The question for a topic in the person's language. Translations are kept, they never change. */
+  async localQuestion(stepIndex, languageCode) {
+    const question = this.getStepQuestion(stepIndex, languageCode).text;
+    if (INTERVIEW_STEPS[stepIndex]?.questions[languageCode] || languageCode === "en-IN") return question;
+    const key = `${stepIndex}:${languageCode}`;
+    if (!this.questionCache.has(key)) {
+      const { translatedText } = await this.translateText(question, "en-IN", languageCode);
+      if (translatedText === question) return question; // translation failed, try again next time
+      this.questionCache.set(key, translatedText);
     }
-  }
-
-  async processVoiceInput(audioBufferOrOptions, filename = "recording.webm", languageCode = "unknown", conversationHistory = [], currentResumeData = {}) {
-    let audioBuffer = null;
-    let typedText = null;
-
-    if (audioBufferOrOptions && typeof audioBufferOrOptions === "object" && !Buffer.isBuffer(audioBufferOrOptions)) {
-      audioBuffer = audioBufferOrOptions.audioBuffer;
-      filename = audioBufferOrOptions.filename || filename;
-      languageCode = audioBufferOrOptions.languageCode || languageCode;
-      typedText = audioBufferOrOptions.typedText || null;
-    } else {
-      audioBuffer = audioBufferOrOptions;
-    }
-
-    let originalTranscript = typedText || "";
-    let detectedLanguage = languageCode !== "unknown" ? languageCode : "en-IN";
-
-    if (audioBuffer && !typedText) {
-      const sttResult = await this.transcribeAudio(audioBuffer, filename, languageCode);
-      originalTranscript = sttResult.transcript || "Voice recording received.";
-      if (sttResult.languageCode) detectedLanguage = sttResult.languageCode;
-    }
-
-    let englishTranscript = originalTranscript;
-    if (detectedLanguage !== "en-IN" && originalTranscript) {
-      try {
-        const translation = await this.translateText(originalTranscript, detectedLanguage, "en-IN");
-        englishTranscript = translation.translatedText || originalTranscript;
-      } catch (e) {
-        console.warn("⚠️ Translation to English notice:", e.message);
-      }
-    }
-
-    const extractedData = await this.extractResumeDetails(englishTranscript, "general", currentResumeData, detectedLanguage);
-    const aiResponse = `Thank you for providing that detail. Let's proceed to the next step for your resume.`;
-
-    return {
-      success: true,
-      originalTranscript,
-      englishTranscript,
-      detectedLanguage,
-      extractedData,
-      aiResponse,
-    };
+    return this.questionCache.get(key);
   }
 
   _convertToWav(inputBuffer) {
@@ -370,6 +256,7 @@ Return ONLY a JSON object with extracted fields for the current section. Do not 
         }
       });
       ffmpeg.on("error", (err) => reject(err));
+      ffmpeg.stdin.on("error", () => {}); // reported by "close" or "error"
       ffmpeg.stdin.write(inputBuffer);
       ffmpeg.stdin.end();
     });

@@ -184,7 +184,7 @@ router.get("/me", authenticateToken, async (req, res) => {
               completeness_score, ats_score,
               strengths, improvement_areas, missing_elements,
               created_at as resume_created_at, updated_at as resume_updated_at
-       FROM resume_info WHERE user_id = $1`,
+       FROM resume_info WHERE user_id = $1 AND parsed_successfully`,
       [userId]
     );
     const resumeInfo = resumeResult.rows[0];

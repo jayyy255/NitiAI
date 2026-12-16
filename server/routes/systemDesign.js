@@ -61,7 +61,8 @@ const FALLBACK_CHALLENGES = [
 router.post("/challenges", optionalAuth, async (req, res) => {
   try {
     const userId = req.user?.id;
-    const { count = 3, refresh = false } = req.body;
+    const { refresh = false } = req.body || {};
+    const count = Math.min(Math.max(parseInt(req.body?.count, 10) || 3, 1), 6);
 
     // Return cache unless user explicitly refreshes
     if (!refresh && userId) {

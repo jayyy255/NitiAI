@@ -97,11 +97,11 @@ router.post("/career-goals", authenticateToken, async (req, res) => {
             `UPDATE users SET 
         career_goal_short = $1,
         proficiency_level = COALESCE($2, proficiency_level),
-        availability_timeline = $3,
-        onboarding_step = 2,
+        availability_timeline = COALESCE($3, availability_timeline),
+        onboarding_step = $5,
         updated_at = now()
       WHERE id = $4`,
-            [role, proficiency, status, req.user.id]
+            [String(role).trim().slice(0, 120), proficiency, status || null, req.user.id, experience ? 3 : 2]
         );
 
         res.json({ message: "Page 2 completed", next_step: 3 });
@@ -123,25 +123,26 @@ router.post("/skills", authenticateToken, async (req, res) => {
         return res.status(400).json({ error: "Skills are required" });
     }
 
-    const skillsArray = Array.isArray(skills) ? skills : [skills];
+    const skillsArray = (Array.isArray(skills) ? skills : [skills])
+        .filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim().slice(0, 80))
+        .filter((s, i, all) => all.findIndex((x) => x.toLowerCase() === s.toLowerCase()) === i).slice(0, 50);
 
     try {
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
 
-            for (const skillName of skillsArray) {
-                if (skillName && typeof skillName === 'string') {
-                    await client.query(
-                        "INSERT INTO skills (user_id, skill_name) VALUES ($1, $2)",
-                        [req.user.id, skillName.trim()]
-                    );
-                }
-            }
+            // Going through this step twice must not list a skill twice.
+            await client.query(
+                `INSERT INTO skills (user_id, skill_name, skill_type)
+                 SELECT $1::uuid, s, 'technical' FROM unnest($2::text[]) s
+                 WHERE NOT EXISTS (SELECT 1 FROM skills WHERE user_id = $1::uuid AND lower(skill_name) = lower(s))`,
+                [req.user.id, skillsArray]
+            );
 
             // Mark onboarding as completed
             await client.query(
-                "UPDATE users SET onboarding_completed = true, onboarding_step = 3 WHERE id = $1",
+                "UPDATE users SET onboarding_completed = true, onboarding_step = 4 WHERE id = $1",
                 [req.user.id]
             );
 

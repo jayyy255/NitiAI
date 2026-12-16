@@ -197,11 +197,11 @@ export function VoiceInterviewer({ onUserPaused, openingQuestion, introMessage, 
         {critiques.map((critique, index) => <article key={`${index}-${critique.text}`} className="mr-5 rounded-xl rounded-tl-sm border border-[#ef4a18]/20 bg-[#fff0eb] p-3"><p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[#ef4a18]">Mentor · {critique.languageCode}</p><p className="text-xs leading-5 text-gray-900">{critique.text}</p></article>)}
         {transcripts.length === 0 && <p className="px-2 text-xs text-gray-400">The mentor is waiting for your first answer.</p>}
       </div>
-      <label className="mb-3 flex items-center gap-2 text-xs text-gray-500"><Languages size={14} /><select value={languageMode} onChange={(event) => setLanguageMode(event.target.value)} className="min-w-0 flex-1 rounded-md border border-[#e8e1da] bg-[#fdfaf7] px-2 py-1.5 text-gray-700 outline-none"><option value="auto">Auto-detect (Saaras `unknown`)</option>{languageChoices.slice(1).map(([value, label]) => <option value={value} key={value}>{label} fallback</option>)}</select></label>
+      <label className="mb-3 flex items-center gap-2 text-xs text-gray-500"><Languages size={14} /><select aria-label="Language you speak" value={languageMode} onChange={(event) => setLanguageMode(event.target.value)} className="min-w-0 flex-1 rounded-md border border-[#e8e1da] bg-[#fdfaf7] px-2 py-1.5 text-gray-700 outline-none"><option value="auto">Detect my language</option>{languageChoices.slice(1).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <button onClick={isListening ? stopListening : startListening} disabled={isTranscribing} className={`flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition ${isListening ? "bg-red-50 text-red-600 hover:bg-red-100" : "bg-[#ef4a18] text-white hover:bg-[#d93d10] shadow-sm hover:-translate-y-0.5"}`}>
         {isListening ? <MicOff size={16} /> : <Mic size={16} />}{isTranscribing ? "Mentor is listening…" : isListening ? isSpeaking ? "Your turn — keep explaining" : "Listening for your answer…" : transcripts.length ? "Answer the mentor" : "Begin your answer"}
       </button>
-      {error && <p className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-200">{error}</p>}
+      {error && <p className="mt-3 rounded-md border border-red-500/30 bg-red-50 p-2 text-xs text-red-700">{error}</p>}
 
       <LanguageBridgeModal
         isOpen={isBridgeModalOpen}

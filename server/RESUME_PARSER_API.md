@@ -16,7 +16,6 @@ The resume parser uses Google's Gemini AI to extract information from resumes. T
 │                 ON-DEMAND FEATURES (~5-10s each)            │
 │  • /analyze → ATS Score, Completeness (cached)             │
 │  • /recommendations → Career Paths (fresh each time)       │
-│  • /career-insights → Career Trajectory (cached)           │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -66,8 +65,7 @@ curl -X POST http://localhost:5555/api/resume/upload \
   "endpoints": {
     "get_resume": "/api/resume/info",
     "get_analysis": "/api/resume/analyze",
-    "get_recommendations": "/api/resume/recommendations",
-    "get_career_insights": "/api/resume/career-insights"
+    "get_recommendations": "/api/resume/recommendations"
   }
 }
 ```
@@ -222,41 +220,7 @@ curl -X GET http://localhost:5555/api/resume/recommendations \
 
 ---
 
-### 5. Get Career Insights (On-Demand, Cached)
-**GET** `/api/resume/career-insights`
-
-Analyzes career trajectory and provides insights. Results are cached until resume is updated.
-
-**Headers:**
-```
-Authorization: Bearer <JWT_TOKEN>
-```
-
-**Query Parameters:**
-- `force=true` - Force regenerate insights (ignore cache)
-
-**Example:**
-```bash
-curl -X GET http://localhost:5555/api/resume/career-insights \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN"
-```
-
-**Response:**
-```json
-{
-  "current_role_level": "senior",
-  "industries_worked": ["Technology", "FinTech", "SaaS"],
-  "career_interests": ["Cloud Architecture", "DevOps", "System Design"],
-  "growth_trajectory": "ascending",
-  "recommended_paths": ["Staff Engineer", "Principal Engineer", "CTO"],
-  "cached": true,
-  "message": "Add ?force=true to regenerate insights"
-}
-```
-
----
-
-### 6. Delete Resume
+### 5. Delete Resume
 **DELETE** `/api/resume`
 
 Deletes all stored resume data for the authenticated user.
@@ -398,10 +362,6 @@ curl -X GET http://localhost:5555/api/resume/analyze \
 
 # 6. Get recommendations (on-demand)
 curl -X GET http://localhost:5555/api/resume/recommendations \
-  -H "Authorization: Bearer $TOKEN"
-
-# 7. Get career insights (on-demand)
-curl -X GET http://localhost:5555/api/resume/career-insights \
   -H "Authorization: Bearer $TOKEN"
 ```
 

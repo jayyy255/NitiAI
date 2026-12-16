@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Bell, Linkedin, MapPin, Briefcase, DollarSign, Star, ExternalLink, Settings, CheckCircle2, Wand2 } from "lucide-react"
 import { useState, useEffect } from "react"
+import { toaster } from "@/lib/toaster"
 import { useAuth } from "@/lib/auth-context"
 import { useRouter } from "next/navigation"
 import "@/app/dashboard/dashboard.css"
@@ -71,6 +72,7 @@ export default function LinkedInJobsPage() {
     const router = useRouter()
     const [notifications, setNotifications] = useState<JobNotification[]>([])
     const [loading, setLoading] = useState(true)
+    const [failed, setFailed] = useState(false)
     const [dialogOpen, setDialogOpen] = useState(false)
     const [selectedJob, setSelectedJob] = useState<JobNotification | null>(null)
     const [appliedJobs, setAppliedJobs] = useState<Set<string>>(new Set())
@@ -80,8 +82,6 @@ export default function LinkedInJobsPage() {
         const fetchJobs = async () => {
             try {
                 setLoading(true)
-                console.log("Frontend: Fetching jobs from /api/jobs/linkedin")
-
                 const token = localStorage.getItem("token")
                 if (!token) {
                     console.warn("Frontend: No authorization token found.")
@@ -97,8 +97,6 @@ export default function LinkedInJobsPage() {
                     },
                 })
 
-                console.log("Frontend: Response status:", res.status, res.statusText)
-
                 if (res.status === 401) {
                     console.warn("Frontend: Session token invalid or expired (401). Clearing token...")
                     localStorage.removeItem("token")
@@ -107,29 +105,13 @@ export default function LinkedInJobsPage() {
                     return
                 }
 
-                if (!res.ok) {
-                    const errorText = await res.text()
-                    console.warn("Frontend: Response error text:", errorText)
-                    setNotifications([])
-                    setLoading(false)
-                    return
-                }
-
-                let data: { jobs?: JobNotification[] } = {}
-                try {
-                    const text = await res.text()
-                    if (text && text.trim().startsWith("{")) {
-                        data = JSON.parse(text)
-                    }
-                } catch (parseError) {
-                    console.warn("Frontend: Non-JSON response received:", parseError)
-                }
-
-                console.log("Frontend: Received data:", data)
+                if (!res.ok) throw new Error(`status ${res.status}`)
+                const data: { jobs?: JobNotification[] } = await res.json()
                 setNotifications(data.jobs || [])
                 logJobEvents(data.jobs || [], "impression")
             } catch (error) {
-                console.warn("Frontend: Error fetching jobs:", error)
+                console.warn("Jobs could not be loaded:", error)
+                setFailed(true)
                 setNotifications([])
             } finally {
                 setLoading(false)
@@ -188,12 +170,11 @@ export default function LinkedInJobsPage() {
             if (res.ok) {
                 // Add to applied jobs set to show visual feedback
                 setAppliedJobs(prev => new Set(prev).add(selectedJob.id))
-                console.log("Application saved successfully")
             } else {
-                console.error("Failed to save application")
+                throw new Error(`status ${res.status}`)
             }
-        } catch (error) {
-            console.error("Error saving application:", error)
+        } catch {
+            toaster.create({ title: "The application was not saved", description: "Please try again.", type: "error" })
         } finally {
             setSavingApplication(false)
             setDialogOpen(false)
@@ -368,7 +349,7 @@ export default function LinkedInJobsPage() {
                                 ))
                             ) : (
                                 <div className="text-center py-10">
-                                    <p className="text-muted-foreground">No jobs found matching your profile.</p>
+                                    <p className="text-muted-foreground">{failed ? "The jobs could not be loaded. Please reload the page." : "There are no stored or live job postings for you right now."}</p>
                                 </div>
                             )}
                         </section>

@@ -5,84 +5,61 @@ import { MagneticButton } from "@/components/magnetic-button"
 import { DynamicNavbar } from "@/components/dynamic-navbar"
 import { ProtectedRoute } from "@/components/protected-route"
 import { useState, useEffect } from "react"
+import { authHeaders } from "@/lib/api"
+import { toaster } from "@/lib/toaster"
 import "@/app/dashboard/dashboard.css"
 
 interface PeerMeeting {
   id: string
   meeting_title: string
   peer_name: string
-  scheduled_date: string
-  scheduled_time: string
+  scheduled_date: string | null
+  scheduled_time: string | null
+  timezone: string | null
+  meeting_url: string
   meeting_type: string
   meeting_agenda: string
 }
 
-// Mock meeting history data (read-only)
-const mockMeetingHistory: PeerMeeting[] = [
-  {
-    id: "1",
-    meeting_title: "DSA Problem Solving Session",
-    peer_name: "Alex Chen",
-    scheduled_date: "2026-01-10",
-    scheduled_time: "14:00",
-    meeting_type: "dsa-practice",
-    meeting_agenda: "Practice medium-level LeetCode problems focusing on dynamic programming and graphs.",
-  },
-  {
-    id: "2",
-    meeting_title: "System Design Mock Interview",
-    peer_name: "Sarah Johnson",
-    scheduled_date: "2026-01-08",
-    scheduled_time: "10:00",
-    meeting_type: "mock-interview",
-    meeting_agenda: "Design a URL shortener service. Focus on scalability and database design.",
-  },
-]
+const EMPTY_FORM = {
+  peerName: "",
+  peerEmail: "",
+  peerLinkedIn: "",
+  meetingTitle: "",
+  meetingAgenda: "",
+  meetingTopics: "",
+  skillLevel: "intermediate",
+  meetingType: "mock-interview",
+  date: "",
+  time: "",
+  duration: "60",
+  timezone: "UTC",
+}
+const TIMEZONES = ["UTC", "America/New_York", "America/Los_Angeles", "Europe/London", "Asia/Kolkata", "Asia/Tokyo"]
 
 export default function PeerLearning() {
   const [showForm, setShowForm] = useState(false)
   const [meetings, setMeetings] = useState<PeerMeeting[]>([])
 
   // Form state
-  const [formData, setFormData] = useState({
-    peerName: "",
-    peerEmail: "",
-    peerLinkedIn: "",
-    meetingTitle: "",
-    meetingAgenda: "",
-    meetingTopics: "",
-    skillLevel: "intermediate",
-    meetingType: "mock-interview",
-    date: "",
-    time: "",
-    duration: "60",
-    timezone: "UTC",
-  })
+  const [formData, setFormData] = useState(EMPTY_FORM)
+  const [isSaving, setIsSaving] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   // Use environment variable or default to localhost:5555
   const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5555"
 
   useEffect(() => {
-    const fetchMeetings = async () => {
-      try {
-        const response = await fetch(`${API_URL}/api/peer-meetings`, {
-          headers: {
-            "Authorization": `Bearer ${localStorage.getItem("token")}`
-          }
-        })
-        if (response.ok) {
-          const data = await response.json()
-          setMeetings(data.meetings)
-        } else {
-          console.error("Failed to fetch meetings:", response.status, response.statusText)
-        }
-      } catch (error) {
-        console.error("Error fetching meetings:", error)
-      }
-    }
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.replace("Asia/Calcutta", "Asia/Kolkata")
+    if (TIMEZONES.includes(zone)) setFormData((prev) => ({ ...prev, timezone: zone }))
 
-    fetchMeetings()
-  }, [])
+    fetch(`${API_URL}/api/peer-meetings`, { headers: authHeaders() })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(String(response.status))
+        setMeetings((await response.json()).meetings)
+      })
+      .catch(() => setLoadFailed(true))
+  }, [API_URL])
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target
@@ -92,19 +69,12 @@ export default function PeerLearning() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    // Basic required field validation
-    if (!formData.peerName || !formData.meetingTitle || !formData.meetingAgenda) {
-      alert("Please fill in all required fields.")
-      return
-    }
-
+    if (isSaving) return
+    setIsSaving(true)
     try {
       const response = await fetch(`${API_URL}/api/peer-meetings`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${localStorage.getItem("token")}`
-        },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           peer_name: formData.peerName,
           peer_email: formData.peerEmail,
@@ -120,17 +90,25 @@ export default function PeerLearning() {
           timezone: formData.timezone
         })
       })
-
-      if (response.ok) {
-        // Redirect to peer meeting platform
-        window.location.href = "https://peer2peer.hitanshu.tech"
-      } else {
-        const errorData = await response.json()
-        alert(`Failed to create meeting: ${errorData.error || "Unknown error"}`)
-      }
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || "Please try again.")
+      setMeetings((prev) => [data.meeting, ...prev])
+      setFormData((prev) => ({ ...EMPTY_FORM, timezone: prev.timezone }))
+      setShowForm(false)
+      toaster.create({ title: "Meeting created", description: "Copy the link and send it to your peer.", type: "success" })
     } catch (error) {
-      console.error("Error creating meeting:", error)
-      alert("An error occurred while creating the meeting.")
+      toaster.create({ title: "The meeting was not created", description: error instanceof Error ? error.message : "Please try again.", type: "error" })
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const copyLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      toaster.create({ title: "Link copied", type: "success" })
+    } catch {
+      toaster.create({ title: "Could not copy", description: url, type: "error" })
     }
   }
 
@@ -146,7 +124,7 @@ export default function PeerLearning() {
   }
 
   const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr)
+    const date = new Date(`${dateStr}T00:00:00`) // without a time it would mean UTC and could show the day before
     return date.toLocaleDateString("en-US", {
       weekday: "short",
       year: "numeric",
@@ -214,13 +192,13 @@ export default function PeerLearning() {
             {/* ============================================ */}
             <section className="mb-16">
               <h2 className="text-3xl md:text-4xl font-light text-foreground mb-6">
-                Your Peer Meeting History
+                Your Peer Meetings
               </h2>
 
               {meetings.length === 0 ? (
                 <div className="bg-foreground/5 border border-foreground/20 rounded-2xl p-8 text-center">
                   <p className="text-foreground/60 text-lg">
-                    You haven't had any peer meetings yet.
+                    {loadFailed ? "Your meetings could not be loaded. Please refresh the page." : "You haven't had any peer meetings yet."}
                   </p>
                 </div>
               ) : (
@@ -242,7 +220,7 @@ export default function PeerLearning() {
                             </span>
                             <span className="flex items-center gap-1.5">
                               <span className="text-accent">📅</span>
-                              {formatDate(meeting.scheduled_date)} at {meeting.scheduled_time}
+                              {meeting.scheduled_date ? `${formatDate(meeting.scheduled_date)}${meeting.scheduled_time ? ` at ${meeting.scheduled_time.slice(0, 5)} (${meeting.timezone || "UTC"})` : ""}` : "No date set"}
                             </span>
                             <span className="inline-block px-2.5 py-0.5 rounded-full bg-accent/20 text-accent text-xs font-medium">
                               {formatMeetingType(meeting.meeting_type)}
@@ -251,6 +229,10 @@ export default function PeerLearning() {
                           <p className="text-foreground/60 text-sm">
                             <span className="font-semibold text-foreground/70">Agenda:</span> {meeting.meeting_agenda}
                           </p>
+                        </div>
+                        <div className="flex shrink-0 gap-2">
+                          <button onClick={() => copyLink(meeting.meeting_url)} className="rounded-lg border border-foreground/20 px-4 py-2 text-sm font-medium text-foreground hover:bg-foreground/5">Copy link</button>
+                          <a href={meeting.meeting_url} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-[#c93a0e] px-4 py-2 text-sm font-semibold text-white hover:bg-[#a92f0a]">Join call</a>
                         </div>
                       </div>
                     </div>
@@ -480,9 +462,10 @@ export default function PeerLearning() {
                     <div className="pt-4">
                       <button
                         type="submit"
-                        className="w-full md:w-auto px-8 py-4 bg-accent hover:bg-accent/90 text-background font-semibold rounded-xl transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98] shadow-lg shadow-accent/25"
+                        disabled={isSaving}
+                        className="disabled:opacity-60 w-full md:w-auto px-8 py-4 bg-accent hover:bg-accent/90 text-background font-semibold rounded-xl transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98] shadow-lg shadow-accent/25"
                       >
-                        Create & Join Meeting →
+                        {isSaving ? "Creating…" : "Create meeting"}
                       </button>
                     </div>
                   </form>
@@ -492,14 +475,14 @@ export default function PeerLearning() {
 
             {/* Navigation */}
             <div className="flex gap-4 flex-wrap">
-              <Link href="/journey/job-trends">
+              <Link href="/job-trends">
                 <MagneticButton size="lg" variant="primary">
                   Next: Job Trends
                 </MagneticButton>
               </Link>
-              <Link href="/journey/portfolio">
+              <Link href="/peer-learning">
                 <MagneticButton size="lg" variant="secondary">
-                  Back
+                  Study rooms
                 </MagneticButton>
               </Link>
             </div>

@@ -7,7 +7,7 @@ const { optionalAuth } = require("../middleware/auth");
 /**
  * @route POST /api/language-eval/evaluate
  * @desc Async, lightweight evaluation of clarity (0-10), relevance (0-10), grammar (0-10), and logical coherence (0-10).
- * Threshold: Trigger bridge modal if totalScore < 14 or grammarScore < 6.
+ * The total is out of 40. Trigger the bridge modal if totalScore < 24 or grammarScore < 6.
  * @access Public / OptionalAuth
  */
 router.post("/evaluate", optionalAuth, async (req, res) => {
@@ -68,12 +68,10 @@ Return ONLY a JSON object in this exact format (no markdown):
             }
         }
 
-        const isVeryShort = userAnswer.trim().length < 15;
-        const clarity = Math.min(10, Math.max(0, parsed.clarityScore !== undefined ? parsed.clarityScore : (isVeryShort ? 3 : 7)));
-        const grammar = Math.min(10, Math.max(0, parsed.grammarScore !== undefined ? parsed.grammarScore : (isVeryShort ? 3 : 7)));
-        const relevance = Math.min(10, Math.max(0, parsed.relevanceScore !== undefined ? parsed.relevanceScore : 7));
-        const coherence = Math.min(10, Math.max(0, parsed.logicalCoherenceScore !== undefined ? parsed.logicalCoherenceScore : 7));
-        
+        const scores = ["clarityScore", "grammarScore", "relevanceScore", "logicalCoherenceScore"].map((k) => Number(parsed[k] ?? NaN));
+        if (!scores.every(Number.isFinite)) throw new Error("the AI returned no scores");
+        const [clarity, grammar, relevance, coherence] = scores.map((s) => Math.min(10, Math.max(0, Math.round(s))));
+
         const totalScore = clarity + grammar + relevance + coherence; // Total out of 40
         const requiresBridge = totalScore < 24 || grammar < 6; // < 60% or poor grammar
 
@@ -90,17 +88,7 @@ Return ONLY a JSON object in this exact format (no markdown):
         });
     } catch (error) {
         console.error("Language evaluation error:", error.message);
-        res.json({
-            clarityScore: 7,
-            relevanceScore: 7,
-            grammarScore: 7,
-            logicalCoherenceScore: 7,
-            totalScore: 28,
-            requiresBridge: false,
-            explanation: "Evaluated using baseline metric.",
-            grammarIssues: [],
-            suggestions: []
-        });
+        res.status(503).json({ error: "Your answer could not be scored right now. Please try again in a minute." });
     }
 });
 

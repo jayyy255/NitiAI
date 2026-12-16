@@ -57,7 +57,7 @@ export function RoadmapTimeline({ milestones, tasks }: Props) {
 
                 {/* Milestones */}
                 <div className="space-y-6">
-                    {milestones
+                    {[...milestones]
                         .sort((a, b) => a.sequence_order - b.sequence_order)
                         .map((milestone, index) => {
                             const isCompleted = milestone.progress_percentage === 100
@@ -132,18 +132,7 @@ export function RoadmapTimeline({ milestones, tasks }: Props) {
                                         {/* Tasks Preview */}
                                         <div className="flex flex-wrap gap-2">
                                             {tasks
-                                                .filter(t => {
-                                                    // Find which milestone this task belongs to
-                                                    const taskMilestone = milestones.find(m => {
-                                                        const milestoneTasks = tasks.filter(task => {
-                                                            // This is a simple check - you might need to adjust based on your data structure
-                                                            return task.milestone_title === m.title
-                                                        })
-                                                        return milestoneTasks.some(mt => mt.id === t.id)
-                                                    })
-                                                    return taskMilestone?.id === milestone.id
-                                                })
-                                                .slice(0, 5)
+                                                .filter(t => t.milestone_id === milestone.id)
                                                 .map((task: any) => (
                                                     <Badge
                                                         key={task.id}

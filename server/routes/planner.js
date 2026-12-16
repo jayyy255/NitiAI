@@ -3,56 +3,34 @@ const router = express.Router();
 const pool = require("../config/dbConfig");
 const { authenticateToken } = require("../middleware/auth");
 const { generateRoadmap } = require("../services/roadmapService");
+const { rateLimit } = require("../middleware/rateLimit");
 
 /**
  * @route POST /api/planner/generate-roadmap
  * @desc Generate AI-powered personalized roadmap
  * @access Private
  */
-router.post("/generate-roadmap", authenticateToken, async (req, res) => {
+router.post("/generate-roadmap", authenticateToken, rateLimit({ max: 5 }), async (req, res) => {
     try {
+        // Read everything and ask the AI before taking a connection for the transaction: the AI can take a minute.
+        const { rows: [user] } = await pool.query(
+            `SELECT u.career_goal_short, u.proficiency_level, r.professional_title, r.years_of_experience, r.technical_skills,
+                    ARRAY(SELECT skill_name FROM skills WHERE user_id = u.id) AS skills
+             FROM users u LEFT JOIN resume_info r ON r.user_id = u.id WHERE u.id = $1`,
+            [req.user.id]
+        );
+        if (!user) return res.status(404).json({ error: "User not found" });
+
+        const resumeSkills = Array.isArray(user.technical_skills) ? user.technical_skills : [];
+        const roadmapData = await generateRoadmap({
+            career_goal: user.career_goal_short || user.professional_title,
+            proficiency_level: user.proficiency_level,
+            skills: [...new Set([...user.skills, ...resumeSkills])].slice(0, 40),
+            experience_years: user.years_of_experience || 0
+        });
+
         const client = await pool.connect();
         try {
-            // Fetch user profile data
-            const userResult = await client.query(
-                `SELECT name, career_goal_short, proficiency_level FROM users WHERE id = $1`,
-                [req.user.id]
-            );
-
-            if (userResult.rows.length === 0) {
-                return res.status(404).json({ error: "User not found" });
-            }
-
-            const user = userResult.rows[0];
-
-            // Fetch user skills
-            const skillsResult = await client.query(
-                `SELECT skill_name FROM skills WHERE user_id = $1`,
-                [req.user.id]
-            );
-            const skills = skillsResult.rows.map(row => row.skill_name);
-
-            // Fetch experience (calculate years)
-            const expResult = await client.query(
-                `SELECT start_date, end_date FROM experience WHERE user_id = $1 ORDER BY start_date DESC LIMIT 1`,
-                [req.user.id]
-            );
-
-            let experienceYears = 0;
-            if (expResult.rows.length > 0) {
-                const startDate = new Date(expResult.rows[0].start_date);
-                const endDate = expResult.rows[0].end_date ? new Date(expResult.rows[0].end_date) : new Date();
-                experienceYears = Math.floor((endDate - startDate) / (1000 * 60 * 60 * 24 * 365));
-            }
-
-            // Generate roadmap using AI
-            const roadmapData = await generateRoadmap({
-                career_goal: user.career_goal_short,
-                proficiency_level: user.proficiency_level,
-                skills: skills,
-                experience_years: experienceYears
-            });
-
             // Begin transaction
             await client.query("BEGIN");
 
@@ -161,7 +139,8 @@ router.post("/generate-roadmap", authenticateToken, async (req, res) => {
                 message: "Roadmap generated successfully",
                 roadmap_id: roadmapId,
                 title: roadmapData.title,
-                total_tasks: globalTaskIndex
+                total_tasks: globalTaskIndex,
+                source: roadmapData.source || "ai"
             });
 
         } catch (err) {
@@ -263,7 +242,7 @@ router.get("/tasks", authenticateToken, async (req, res) => {
              JOIN roadmap_milestones m ON t.milestone_id = m.id
              JOIN career_roadmaps r ON t.roadmap_id = r.id
              WHERE r.user_id = $1 AND r.status = 'active'
-             ORDER BY t.sequence_order ASC`,
+             ORDER BY m.sequence_order ASC, t.sequence_order ASC`,
             [req.user.id]
         );
 
@@ -304,6 +283,9 @@ router.get("/tasks", authenticateToken, async (req, res) => {
 router.put("/tasks/:id/move", authenticateToken, async (req, res) => {
     const { id } = req.params;
     const { status } = req.body; // 'todo', 'in-progress', 'completed'
+    if (!['todo', 'in-progress', 'completed'].includes(status)) {
+        return res.status(400).json({ error: "Unknown status" });
+    }
 
     try {
         const client = await pool.connect();
@@ -348,9 +330,7 @@ router.put("/tasks/:id/move", authenticateToken, async (req, res) => {
             const updateFields = [status];
             let query = `UPDATE roadmap_tasks SET status = $1, updated_at = now()`;
 
-            if (status === 'completed') {
-                query += `, completed_at = now()`;
-            }
+            query += status === 'completed' ? `, completed_at = now()` : `, completed_at = NULL`;
 
             query += ` WHERE id = $2`;
             updateFields.push(id);

@@ -49,6 +49,18 @@ const moreNavItems = [
   { label: "Portfolio Studio", href: "/portfolio-templates", icon: Briefcase },
   { label: "Language Agent", href: "/lingua-coach", icon: Globe },
   { label: "Interview", href: "/interview", icon: Mic },
+  { label: "AI Planner", href: "/ai-planner", icon: Brain },
+]
+
+// The menu for phones and tablets has room for everything.
+const menuNavItems = [
+  ...mainNavItems,
+  ...moreNavItems,
+  { label: "Jobs", href: "/linkedin-jobs", icon: Briefcase },
+  { label: "Job Market", href: "/job-trends", icon: TrendingUp },
+  { label: "System Design", href: "/system-design", icon: Layout },
+  { label: "Voice Resume", href: "/voice-resume", icon: Mic },
+  { label: "Peer Learning", href: "/peer-learning", icon: Users },
 ]
 
 export function DynamicNavbar() {
@@ -156,7 +168,7 @@ export function DynamicNavbar() {
           <div
             onMouseLeave={handleNavLeave}
             onMouseEnter={handleNavEnter}
-            className={`pointer-events-auto hidden xl:flex items-center justify-between relative overflow-hidden border border-slate-200/80 rounded-full bg-white/80 backdrop-blur-xl shadow-md transition-all duration-300 w-[640px] h-11 px-2 ${
+            className={`pointer-events-auto hidden xl:flex items-center justify-between relative overflow-hidden border border-slate-200/80 rounded-full bg-white/80 backdrop-blur-xl shadow-md transition-all duration-300 w-[740px] h-11 px-2 ${
               !isMoreHovered
                 ? "border-slate-200/80 hover:shadow-lg hover:bg-white/90"
                 : "border-orange-500/50 shadow-orange-500/10"
@@ -231,6 +243,10 @@ export function DynamicNavbar() {
             {/* More Trigger Button */}
             <div className="flex items-center z-10 relative shrink-0" onMouseEnter={handleMoreEnter}>
               <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={isMoreHovered}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setIsMoreHovered(!isMoreHovered) } }}
                 className={`flex items-center gap-1 rounded-full font-medium transition-all duration-200 cursor-pointer h-8 px-2.5 ${
                   isMoreHovered
                     ? "text-white bg-white/10"
@@ -251,10 +267,11 @@ export function DynamicNavbar() {
               <Globe className="w-3.5 h-3.5 text-orange-600 shrink-0" />
               <select
                 value={currentLanguage}
+                aria-label="Site language"
                 onChange={(e) => {
                   changeLanguage(e.target.value);
                 }}
-                className="bg-transparent text-[11px] font-bold text-slate-800 outline-none cursor-pointer pr-1"
+                className="max-w-24 sm:max-w-none bg-transparent text-[11px] font-bold text-slate-800 outline-none cursor-pointer pr-1"
               >
                 {SUPPORTED_SITE_LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -267,7 +284,9 @@ export function DynamicNavbar() {
             <Button
               variant="ghost"
               size="icon"
-              className="md:hidden text-slate-700 hover:bg-slate-100"
+              aria-label={isMobileMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={isMobileMenuOpen}
+              className="xl:hidden text-slate-700 hover:bg-slate-100"
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
             >
               {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -276,7 +295,7 @@ export function DynamicNavbar() {
             {user && (
               <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="rounded-full">
+                  <Button variant="ghost" size="icon" className="rounded-full" aria-label="Account menu">
                     <Avatar className={`border border-slate-200 shadow-xs transition-all ${isCompressed ? "h-7 w-7" : "h-8.5 w-8.5"}`}>
                       <AvatarImage src={user?.avatar || "/placeholder-user.jpg"} />
                       <AvatarFallback className="bg-slate-900 text-white font-semibold text-[11px]">
@@ -350,16 +369,16 @@ export function DynamicNavbar() {
               animate={{ opacity: 1, height: "auto" }}
               exit={{ opacity: 0, height: 0 }}
               transition={{ duration: 0.2, ease: "easeInOut" }}
-              className="pointer-events-auto md:hidden overflow-hidden bg-white border border-slate-200 rounded-2xl mt-2 p-3 shadow-xl"
+              className="pointer-events-auto xl:hidden max-h-[calc(100svh-5rem)] overflow-y-auto bg-white border border-slate-200 rounded-2xl mt-2 p-3 shadow-xl"
             >
-              <div className="space-y-1.5">
-                {mainNavItems.map((item) => {
+              <div className="grid gap-1.5 sm:grid-cols-2 md:grid-cols-3">
+                {menuNavItems.map((item) => {
                   const Icon = item.icon
                   const isActive = pathname === item.href
                   return (
                     <Link key={item.href} href={item.href} onClick={() => setIsMobileMenuOpen(false)}>
                       <div
-                        className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-all ${
+                        className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
                           isActive ? "bg-[#ef4a18] text-white shadow-xs" : "text-slate-700 hover:bg-slate-100"
                         }`}
                       >

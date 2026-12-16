@@ -214,69 +214,10 @@ Return JSON:
     try {
       const text = await this.callWithRetry(prompt);
 
-      return this.safeJsonParse(text, {
-        completeness_score: 50,
-        ats_compatibility_score: 50,
-        strengths: [],
-        improvement_areas: [],
-        missing_elements: []
-      });
+      return this.safeJsonParse(text, {});
     } catch (error) {
       console.error('Error analyzing resume:', error.message);
-      return {
-        completeness_score: 0,
-        ats_compatibility_score: 0,
-        strengths: [],
-        improvement_areas: [],
-        missing_elements: [],
-        error: 'Rate limited. Please try again in a minute.'
-      };
-    }
-  }
-
-  /**
-   * ON-DEMAND: Get career insights
-   */
-  async getCareerInsights(userProfile) {
-    const skillsStr = (userProfile.skills || []).slice(0, 8).join(', ') || 'Not specified';
-    const rolesStr = (userProfile.experience || []).map(e => e.title || 'Unknown').join(' -> ') || 'Not specified';
-
-    const prompt = `Analyze this career trajectory. Return JSON only.
-
-Title: ${userProfile.title || 'Not specified'}
-Experience: ${userProfile.years_of_experience || 0} years  
-Skills: ${skillsStr}
-Career path: ${rolesStr}
-
-Return JSON:
-{
-  "current_role_level": "junior/mid/senior/lead",
-  "industries_worked": ["industry1"],
-  "career_interests": ["interest1"],
-  "growth_trajectory": "ascending/stable/transitioning",
-  "recommended_paths": ["path1", "path2"]
-}`;
-
-    try {
-      const text = await this.callWithRetry(prompt);
-
-      return this.safeJsonParse(text, {
-        current_role_level: 'mid',
-        industries_worked: [],
-        career_interests: [],
-        growth_trajectory: 'stable',
-        recommended_paths: []
-      });
-    } catch (error) {
-      console.error('Error getting career insights:', error.message);
-      return {
-        current_role_level: 'unknown',
-        industries_worked: [],
-        career_interests: [],
-        growth_trajectory: 'unknown',
-        recommended_paths: [],
-        error: 'Rate limited. Please try again in a minute.'
-      };
+      return {}; // the caller reports "not scored"
     }
   }
 
@@ -296,7 +237,8 @@ Return JSON:
     const prompt = `You are a career advisor AI. Analyze this professional profile and provide comprehensive career guidance.
 
 PROFILE:
-- Current Title: ${userProfile.title || userProfile.career_goal_short || 'Not specified'}
+- Career Goal: ${userProfile.career_goal_short || 'Not specified'}
+- Current Title: ${userProfile.title || 'Not specified'}
 - Experience Level: ${userProfile.proficiency_level || 'intermediate'}
 - Years of Experience: ${userProfile.years_of_experience || 0}
 - Technical Skills: ${technicalSkills}
@@ -306,126 +248,28 @@ PROFILE:
 - Recent Roles: ${experience}
 - Preferred Work Mode: ${userProfile.preferred_work_mode || 'Not specified'}
 
-Provide career recommendations considering:
-1. Current skills and experience
-2. Education background
-3. Personal interests
-4. 2025-2026 job market trends
-5. Fast-growing industries
+Use only facts from the profile. Do not invent employers, figures or salaries. Each text is one short sentence.
 
-Return this EXACT JSON structure:
+Return JSON only:
 {
-  "profile_summary": {
-    "current_level": "junior/mid/senior/lead/executive",
-    "primary_domain": "Main field of expertise",
-    "profile_strength_score": 75,
-    "profile_completeness": 80
-  },
-  "recommended_career_paths": [
-    {
-      "title": "Specific Job Title",
-      "match_score": 95,
-      "reasoning": "Why this role fits the profile",
-      "skill_gaps": ["skill1", "skill2"],
-      "estimated_transition_time": "3-6 months",
-      "salary_range": "$80k-$120k",
-      "growth_outlook": "High demand, +25% growth"
-    }
-  ],
-  "trending_roles_2026": [
-    {
-      "title": "Trending Role",
-      "demand_level": "Very High",
-      "why_trending": "Brief explanation",
-      "relevance_to_profile": "How it relates to user's skills"
-    }
-  ],
-  "fast_growing_industries": [
-    {
-      "industry": "Industry Name",
-      "growth_rate": "+35%",
-      "key_roles": ["Role 1", "Role 2"],
-      "skills_needed": ["Skill 1", "Skill 2"],
-      "fit_for_profile": "High/Medium/Low"
-    }
-  ],
-  "skill_development_priorities": [
-    {
-      "skill": "Skill to Learn",
-      "priority": "high/medium/low",
-      "reason": "Why this skill matters",
-      "learning_resources": ["Resource type 1", "Resource type 2"],
-      "estimated_time": "2-3 months"
-    }
-  ],
   "career_trajectory": {
-    "short_term_goal": "Goal for next 6-12 months",
-    "medium_term_goal": "Goal for 1-2 years",
-    "long_term_vision": "Where career could lead in 3-5 years"
+    "short_term_goal": "Goal for the next 6-12 months",
+    "medium_term_goal": "Goal for 1-2 years"
   },
-  "action_items": [
-    "Specific actionable step 1",
-    "Specific actionable step 2",
-    "Specific actionable step 3"
-  ],
-  "skill_heatmap": [
-    {"category": "Programming", "value": 85},
-    {"category": "Frameworks", "value": 60},
-    {"category": "Cloud/DevOps", "value": 45},
-    {"category": "Databases", "value": 70},
-    {"category": "Tools", "value": 80},
-    {"category": "Soft Skills", "value": 90}
-  ]
-}
+  "action_items": ["Specific step 1", "Specific step 2", "Specific step 3"]
+}`;
 
-RULES FOR skill_heatmap:
-- Generate 6-8 distinct and diverse skill categories based on the user's profile (e.g., Programming, Architecture, Cloud, Mobile, Soft Skills, AI/ML, Security).
-- Assign a proficiency value (0-100) for each.
-
-Provide exactly 5 recommended career paths, 4 trending roles, 3 fast-growing industries, and 4 skill priorities.`;
-
-    try {
-      const text = await this.callWithRetry(prompt);
-
-      const result = this.safeJsonParse(text, {
-        profile_summary: {
-          current_level: 'mid',
-          primary_domain: 'Technology',
-          profile_strength_score: 50,
-          profile_completeness: 50
-        },
-        recommended_career_paths: [],
-        trending_roles_2026: [],
-        fast_growing_industries: [],
-        skill_development_priorities: [],
-        career_trajectory: {
-          short_term_goal: 'Build core skills',
-          medium_term_goal: 'Advance to senior role',
-          long_term_vision: 'Leadership position'
-        },
-        action_items: [],
-        skill_heatmap: []
-      });
-
-      // Add metadata
-      result.generated_at = new Date().toISOString();
-      result.data_sources = ['Profile Analysis', 'Resume Data', 'Market Trends 2026'];
-
-      return result;
-    } catch (error) {
-      console.error('Error generating career dashboard:', error.message);
-      return {
-        error: 'Failed to generate career dashboard. Please try again.',
-        profile_summary: { current_level: 'unknown', profile_strength_score: 0 },
-        recommended_career_paths: [],
-        trending_roles_2026: [],
-        fast_growing_industries: [],
-        skill_development_priorities: [],
-        career_trajectory: {},
-        action_items: []
-      };
-    }
+    const result = this.safeJsonParse(await this.callWithRetry(prompt));
+    const goals = result.career_trajectory || {};
+    const steps = (Array.isArray(result.action_items) ? result.action_items : []).filter((t) => typeof t === 'string' && t.trim()).slice(0, 3);
+    if (!goals.short_term_goal || !goals.medium_term_goal || !steps.length) throw new Error('the AI gave no usable insights');
+    return {
+      career_trajectory: { short_term_goal: String(goals.short_term_goal), medium_term_goal: String(goals.medium_term_goal) },
+      action_items: steps,
+      generated_at: new Date().toISOString()
+    };
   }
+
   /**
    * Update resume data based on user instruction
    */
@@ -452,7 +296,8 @@ Provide exactly 5 recommended career paths, 4 trending roles, 3 fast-growing ind
     2. Keep the rest of the data exactly the same.
     3. If the user asks to "improve" or "fix" something, apply best practices.
     4. If the user asks to reorder items (e.g., "put X after Y" or "move Z to top"), you MUST strictly modify the array order to reflect this.
-    5. Return the FULL updated JSON.
+    5. Never invent facts. Do not add numbers, results, employers, dates or skills that are not in the resume or the instruction. If a metric would help but is unknown, leave it out.
+    6. Return the FULL updated JSON.
     
     Layout Editing Rules:
     - If the user asks to change the order of sections (e.g., "move education above experience", "put skills on the left"), you MUST update the "template_layouts" object inside the JSON for the CURRENT template: "${template}".
@@ -465,40 +310,10 @@ Provide exactly 5 recommended career paths, 4 trending roles, 3 fast-growing ind
 
     try {
       const text = await this.callWithRetry(prompt);
-      console.log("AI TEXT:", text);
       return this.safeJsonParse(text, currentData);
     } catch (error) {
       console.error('Error updating resume:', error.message);
       throw new Error('Failed to update resume.');
-    }
-  }
-
-  /**
-   * Generate LaTeX code from resume data
-   */
-  async generateLaTeX(data, templateName = 'classic') {
-    const prompt = `Convert this resume JSON into a professional LaTeX (.tex) resume using a "${templateName}" style.
-    
-    Resume JSON:
-    ${JSON.stringify(data).substring(0, 15000)}
-    
-    Template Style: ${templateName} (modern, classic, or minimal)
-    
-    Rules:
-    1. Use standard LaTeX packages (geometry, enumitem, hyperref).
-    2. Ensure it compiles with pdflatex.
-    3. Make it look professional and clean.
-    4. Return ONLY the raw LaTeX code (no markdown blocks).
-    
-    LaTeX Code:`;
-
-    try {
-      const text = await this.callWithRetry(prompt);
-      // Clean up potential markdown blocks
-      return text.replace(/```latex\n?|\n?```/g, '').trim();
-    } catch (error) {
-      console.error('Error generating LaTeX:', error.message);
-      throw new Error('Failed to generate LaTeX.');
     }
   }
 
@@ -710,15 +525,6 @@ Rules:
    * INTERACTIVE: Chat with data
    */
   async chatWithData(query, context) {
-    // Format the market data nicely for the prompt
-    const rolesFormatted = (context.trending_roles || []).map(r =>
-      `  - ${r.title} (Demand: ${r.demand_level}) - ${r.why_trending || 'High growth'}`
-    ).join('\n');
-
-    const industriesFormatted = (context.fast_growing_industries || []).map(i =>
-      `  - ${i.industry} (Growth: ${i.growth_rate}, Fit: ${i.fit_for_profile})`
-    ).join('\n');
-
     const prompt = `You are a friendly career advisor helping a job seeker. Answer their question directly.
 
 USER PROFILE:
@@ -726,12 +532,7 @@ USER PROFILE:
 - Experience: ${context.years_of_experience || 0} years
 - Skills: ${Array.isArray(context.skills) ? context.skills.slice(0, 15).join(', ') : context.skills || 'Various'}
 
-MARKET DATA:
-Trending Roles:
-${rolesFormatted || '  - General tech roles in demand'}
-
-Growing Industries:
-${industriesFormatted || '  - Tech sector growing'}
+You have no live job market data in this chat. Do not state demand, growth or salary figures; say so if the question needs them.
 
 QUESTION: "${query}"
 
@@ -743,12 +544,6 @@ IMPORTANT OUTPUT FORMAT RULES:
 - Just write like you're talking to a friend
 - Use **bold** for emphasis and - for bullet points
 - Keep it under 200 words
-
-Example good format:
-"Based on the market data, **AI/ML Engineer** looks like a great fit for you! Here's why:
-- Your Python skills match the high demand
-- The role has Very High demand right now
-I'd recommend focusing on..."
 
 YOUR RESPONSE (plain text only):`;
 

@@ -6,71 +6,36 @@ import { ProtectedRoute } from "@/components/protected-route"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { TrendingUp, ArrowUp, Lightbulb, BarChart3, PieChart, Activity, MessageSquare, Bot, Send } from "lucide-react"
+import { TrendingUp, BarChart3, Activity, MessageSquare, Bot, Send } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useCallback } from "react"
 import {
   BarChart,
   Bar,
   XAxis,
   YAxis,
-  CartesianGrid,
   Tooltip,
-  Legend,
-  ResponsiveContainer,
-  LineChart,
-  Line,
-  AreaChart,
-  Area
+  ResponsiveContainer
 } from 'recharts'
-import { getDashboardData, DashboardData, chatInsights } from "@/lib/api"
+import { getMarketTrends, type MarketTrends, chatInsights } from "@/lib/api"
 import "@/app/dashboard/dashboard.css"
-
-interface Trend {
-  id: string
-  title: string
-  description: string
-  growth: string
-  relevance: string
-  skills: string[]
-  insight: string
-  match: number
-}
 
 interface ChatMessage {
   role: 'user' | 'ai'
   content: string
 }
 
-// Fallback/Mock Data if API is empty
-const MOCK_INDUSTRY_DATA = [
-  { name: 'AI & ML', growth: 45, demand: 95 },
-  { name: 'Cybersecurity', growth: 38, demand: 90 },
-  { name: 'Cloud Comp', growth: 32, demand: 85 },
-  { name: 'Data Science', growth: 28, demand: 82 },
-  { name: 'Blockchain', growth: 22, demand: 60 },
-  { name: 'IoT', growth: 18, demand: 65 },
-]
-
-const MOCK_SALARY_DATA = [
-  { year: '2021', salary: 1800000 },
-  { year: '2022', salary: 2200000 },
-  { year: '2023', salary: 2800000 },
-  { year: '2024', salary: 3500000 },
-  { year: '2025', salary: 4200000 },
-]
+const lakh = (value: number) => `₹${Math.round(value / 100000)}L`
 
 export default function JobTrendsPage() {
   const [loading, setLoading] = useState(true)
-  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null)
+  const [market, setMarket] = useState<MarketTrends | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   // Chat State
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [inputValue, setInputValue] = useState("")
   const [chatLoading, setChatLoading] = useState(false)
-
-  // Transform real data for charts
-  const [industryChartData, setIndustryChartData] = useState(MOCK_INDUSTRY_DATA)
 
   const handleSendMessage = async (text: string) => {
     if (!text.trim()) return
@@ -145,73 +110,19 @@ export default function JobTrendsPage() {
     }
   }
 
-  const [trends, setTrends] = useState<Trend[]>([
-    {
-      id: "ai-roles",
-      title: "AI & Machine Learning Roles Surging",
-      description: "Roles combining AI expertise with domain knowledge are growing 3x faster than traditional roles",
-      growth: "↑ 150% growth over 2 years",
-      relevance: "💡 High match for your profile",
-      skills: ["Python", "ML Frameworks", "Data Science", "System Design"],
-      insight:
-        "Companies are shifting from pure ML to applied AI roles. Your technical foundation positions you perfectly for hybrid roles that blend domain expertise with AI.",
-      match: 92,
-    },
-    {
-      id: "security-skills",
-      title: "Security-First Architecture Required",
-      description: "Security expertise is becoming non-negotiable for all backend and DevOps roles",
-      growth: "↑ 200% demand",
-      relevance: "📈 Strong opportunity",
-      skills: ["Authentication", "Encryption", "Compliance", "Security Audits"],
-      insight:
-        "Every engineer now needs security literacy. Adding security certifications or projects will significantly boost your marketability.",
-      match: 68,
-    },
-  ])
-
-  useEffect(() => {
-    async function fetchData() {
-      try {
-        const response = await getDashboardData()
-        if (response.data) {
-          setDashboardData(response.data)
-
-          // Process Industry Data for Charts
-          if (response.data.career_dashboard?.fast_growing_industries?.length) {
-            const chartData = response.data.career_dashboard.fast_growing_industries.map(ind => ({
-              name: ind.industry.split(' ')[0], // Shorten name
-              fullName: ind.industry,
-              growth: parseInt(ind.growth_rate?.replace(/[^0-9]/g, '') || '0'),
-              demand: ind.fit_for_profile === 'High' ? 90 : (ind.fit_for_profile === 'Medium' ? 70 : 50)
-            }))
-            setIndustryChartData(chartData)
-          }
-
-          // Process Text Trends from Trending Roles
-          if (response.data.career_dashboard?.trending_roles_2026?.length) {
-            const newTrends = response.data.career_dashboard.trending_roles_2026.map((role, idx) => ({
-              id: `trend-${idx}`,
-              title: role.title,
-              description: role.why_trending,
-              growth: `Demand: ${role.demand_level}`,
-              relevance: "See Chart for Details",
-              skills: [], // Data might likely not have skills list here, keeping empty or default
-              insight: role.relevance_to_profile,
-              match: Math.floor(Math.random() * 30) + 70 // Simulate match score if missing
-            }))
-            // Merge or set trends. Here we set it if we have at least one
-            if (newTrends.length > 0) setTrends(newTrends)
-          }
-        }
-      } catch (error) {
-        console.error("Failed to fetch dashboard data:", error)
-      } finally {
-        setLoading(false)
-      }
-    }
-    fetchData()
+  const loadMarket = useCallback(async () => {
+    setLoading(true)
+    const response = await getMarketTrends()
+    if (response.data) setMarket(response.data)
+    setLoadFailed(!response.data)
+    setLoading(false)
   }, [])
+
+  useEffect(() => { void loadMarket() }, [loadMarket])
+
+  const roles = (market?.roles || []).filter((r) => r.postings > 0).slice(0, 8)
+  // A median of one or two adverts says nothing about a role.
+  const salaries = (market?.roles || []).filter((r) => r.median_salary && r.salary_samples >= 3).slice(0, 8)
 
   return (
     <ProtectedRoute>
@@ -228,117 +139,64 @@ export default function JobTrendsPage() {
                     <h1 className="text-4xl font-bold">Job Market Insights</h1>
                   </div>
                   <p className="text-muted-foreground">
-                    Real-time analysis of industry growth, salary trends, and skill demands.
+                    Counted from real job postings: roles, salaries, skills and places.
                   </p>
                 </div>
               </div>
             </section>
 
-            {/* CHARTS SECTION */}
-            <section className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-12 animate-in fade-in slide-in-from-bottom-5 duration-700">
+            {loading && <div className="flex justify-center p-12"><Spinner className="size-8 text-primary" /></div>}
 
-              {/* Industry Growth Chart */}
-              <Card className="bg-card/50 backdrop-blur-sm border-border/40">
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <BarChart3 className="w-5 h-5 text-primary" />
-                    <CardTitle>Fastest Growing Industries (2025-2026)</CardTitle>
-                  </div>
-                  <CardDescription>Projected annual growth rates percentage</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="h-[300px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={industryChartData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.1} vertical={false} />
-                        <XAxis
-                          dataKey="name"
-                          stroke="#888888"
-                          fontSize={12}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <YAxis
-                          stroke="#888888"
-                          fontSize={12}
-                          tickLine={false}
-                          axisLine={false}
-                          tickFormatter={(value) => `${value}%`}
-                        />
-                        <Tooltip
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
-                          labelStyle={{ color: 'hsl(var(--foreground))' }}
-                          itemStyle={{ color: 'hsl(var(--primary))' }}
-                          cursor={{ fill: 'hsl(var(--primary) / 0.1)' }}
-                        />
-                        <Bar
-                          dataKey="growth"
-                          fill="hsl(var(--primary))"
-                          radius={[4, 4, 0, 0]}
-                          barSize={40}
-                          animationDuration={1500}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </CardContent>
+            {!loading && (loadFailed || !market?.total_postings) && (
+              <Card className="mb-12 items-start gap-3 p-6" role={loadFailed ? "alert" : undefined}>
+                <p className="text-foreground">{loadFailed ? "Job market data could not be loaded." : "No job postings from the last 30 days are stored yet, so there is nothing to count."}</p>
+                {loadFailed && <Button onClick={() => loadMarket()}>Try again</Button>}
               </Card>
+            )}
 
-              {/* Salary Trend Chart (Mock/Placeholder for now as DB might not have history) */}
-              <Card className="bg-card/50 backdrop-blur-sm border-border/40">
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <Activity className="w-5 h-5 text-emerald-500" />
-                    <CardTitle>Average Salary Trend for Your Role</CardTitle>
-                  </div>
-                  <CardDescription>Historical and projected compensation (INR)</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="h-[300px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={MOCK_SALARY_DATA} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                        <defs>
-                          <linearGradient id="colorSalary" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                            <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.1} vertical={false} />
-                        <XAxis
-                          dataKey="year"
-                          stroke="#888888"
-                          fontSize={12}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <YAxis
-                          stroke="#888888"
-                          fontSize={12}
-                          tickLine={false}
-                          axisLine={false}
-                          tickFormatter={(value) => `₹${value / 100000}L`}
-                        />
-                        <Tooltip
-                          contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
-                          labelStyle={{ color: 'hsl(var(--foreground))' }}
-                          formatter={(value: number) => [`₹${value.toLocaleString('en-IN')}`, "Salary"]}
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey="salary"
-                          stroke="#10b981"
-                          strokeWidth={2}
-                          fillOpacity={1}
-                          fill="url(#colorSalary)"
-                          animationDuration={1500}
-                        />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
-                </CardContent>
-              </Card>
+            {!loading && !!market?.total_postings && (
+              <section className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-12">
+                <Card className="bg-card/50 border-border/40">
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2"><BarChart3 className="w-5 h-5 text-primary" /> Job postings by role</CardTitle>
+                    <CardDescription>{market.total_postings} stored postings from the last {market.window_days} days</CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="h-[320px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={roles} layout="vertical" margin={{ left: 10, right: 30 }}>
+                          <XAxis type="number" allowDecimals={false} stroke="#6f6861" fontSize={12} tickLine={false} axisLine={false} />
+                          <YAxis type="category" dataKey="role" width={150} stroke="#6f6861" fontSize={12} tickLine={false} axisLine={false} />
+                          <Tooltip cursor={{ fill: "rgba(239,74,24,.08)" }} formatter={(value: number) => [value, "Postings"]} />
+                          <Bar dataKey="postings" fill="#ef4a18" radius={[0, 4, 4, 0]} barSize={18} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </CardContent>
+                </Card>
 
-            </section>
+                <Card className="bg-card/50 border-border/40">
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2"><Activity className="w-5 h-5 text-primary" /> Median advertised salary</CardTitle>
+                    <CardDescription>Per year, only roles with at least 3 postings that name a salary</CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    {salaries.length ? (
+                      <div className="h-[320px] w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={salaries} layout="vertical" margin={{ left: 10, right: 30 }}>
+                            <XAxis type="number" stroke="#6f6861" fontSize={12} tickLine={false} axisLine={false} tickFormatter={lakh} />
+                            <YAxis type="category" dataKey="role" width={150} stroke="#6f6861" fontSize={12} tickLine={false} axisLine={false} />
+                            <Tooltip cursor={{ fill: "rgba(239,74,24,.08)" }} formatter={(value: number) => [`₹${value.toLocaleString("en-IN")}`, "Median salary"]} />
+                            <Bar dataKey="median_salary" fill="#171716" radius={[0, 4, 4, 0]} barSize={18} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    ) : <p className="text-muted-foreground">Too few postings name a salary.</p>}
+                  </CardContent>
+                </Card>
+              </section>
+            )}
 
             {/* MARKET INTELLIGENCE CHAT */}
             <h2 className="text-2xl font-bold mb-6 ml-1 flex items-center gap-2 mt-12">
@@ -362,7 +220,7 @@ export default function JobTrendsPage() {
                   {messages.length === 0 && (
                     <div className="flex flex-col items-center justify-center h-full text-center text-muted-foreground opacity-80">
                       <Bot className="w-12 h-12 mb-4 text-primary/20" />
-                      <p className="mb-4">I have analyzed your profile and the latest market data.</p>
+                      <p className="mb-4">Ask me about your profile and the job market.</p>
                       <p className="text-sm">Try asking:</p>
                       <div className="flex flex-wrap gap-2 justify-center mt-2 max-w-md">
                         {["What skills should I learn next?", "How can I increase my salary?", "Am I ready for a Senior role?", "Which industry fits me best?"].map(q => (
@@ -438,88 +296,24 @@ export default function JobTrendsPage() {
               </Card>
             </section>
 
-            {/* Detailed Top Trends List */}
-            <h2 className="text-2xl font-bold mb-6 ml-1 flex items-center gap-2">
-              <Lightbulb className="w-6 h-6 text-yellow-500" />
-              Key Market Shifts
-            </h2>
-
-            <section className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 delay-100">
-              {loading ? (
-                <div className="flex justify-center p-12">
-                  <Spinner className="size-8 text-primary" />
-                </div>
-              ) : (
-                trends.map((trend, idx) => (
-                  <Card
-                    key={trend.id}
-                    className="p-6 border-border/40 bg-card/50 backdrop-blur-sm hover:bg-card/60 transition-all duration-300"
-                  >
-                    <div className="flex items-start justify-between mb-4">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-3 mb-2">
-                          <h3 className="text-2xl font-semibold text-foreground">{trend.title}</h3>
-                          {trend.match && (
-                            <Badge className="bg-primary/20 text-primary">
-                              {trend.match}% match
-                            </Badge>
-                          )}
-                        </div>
-                        <p className="text-muted-foreground text-lg mb-4">{trend.description}</p>
-                      </div>
-                      <ArrowUp className="w-6 h-6 text-emerald-500 shrink-0" />
-                    </div>
-
-                    <div className="grid md:grid-cols-3 gap-6 mb-6 pb-6 border-b border-border">
-                      <div>
-                        <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wide mb-2">
-                          Growth Signal
-                        </p>
-                        <p className="text-primary font-semibold text-lg">{trend.growth}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wide mb-2">
-                          Relevance
-                        </p>
-                        <p className="text-foreground">{trend.relevance}</p>
-                      </div>
-                      {trend.skills.length > 0 && (
-                        <div>
-                          <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wide mb-2">
-                            Key Skills
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            {trend.skills.slice(0, 2).map((skill) => (
-                              <Badge key={skill} variant="secondary" className="text-xs">
-                                {skill}
-                              </Badge>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="bg-primary/10 border border-primary/30 rounded-lg p-4 mb-4">
-                      <div className="flex items-center gap-2 mb-2">
-                        <Lightbulb className="w-5 h-5 text-primary" />
-                        <p className="text-sm font-semibold text-primary">Analysis</p>
-                      </div>
-                      <p className="text-foreground text-sm leading-relaxed">{trend.insight}</p>
-                    </div>
-
-                    {trend.skills.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {trend.skills.map((skill) => (
-                          <Badge key={skill} variant="outline" className="text-xs">
-                            {skill}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
+            {!loading && !!market?.total_postings && (
+              <section className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                {[
+                  { title: "Most requested skills", rows: market.top_skills.slice(0, 8).map((s) => [s.skill, `${Math.round(s.share * 100)}% of postings`]) },
+                  { title: "Skills on the rise", rows: market.rising_skills.filter((s) => s.growth_pct > 0 && s.prior > 0).slice(0, 8).map((s) => [s.skill, `+${Math.round(s.growth_pct)}% this week`]) },
+                  { title: "Where the jobs are", rows: market.top_locations.slice(0, 8).map((l) => [l.city, `${l.n} postings`]) },
+                ].map(({ title, rows }) => (
+                  <Card key={title} className="p-6 border-border/40 bg-card/50">
+                    <h2 className="text-lg font-semibold">{title}</h2>
+                    {rows.length ? (
+                      <ul className="divide-y divide-border">
+                        {rows.map(([name, value]) => <li key={name} className="flex justify-between gap-4 py-2.5 text-sm"><span className="font-medium text-foreground">{name}</span><span className="text-muted-foreground">{value}</span></li>)}
+                      </ul>
+                    ) : <p className="text-sm text-muted-foreground">Not enough history to compare yet.</p>}
                   </Card>
-                ))
-              )}
-            </section>
+                ))}
+              </section>
+            )}
           </div>
         </main>
       </div>

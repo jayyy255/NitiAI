@@ -417,8 +417,8 @@ export default function SystemDesignPage() {
               {evaluationError && <p className="mt-3 rounded-lg border border-red-500/25 bg-red-50 p-2 text-xs text-red-600">{evaluationError}</p>}
               {audioError && <p className="mt-3 rounded-lg border border-red-500/25 bg-red-50 p-2 text-xs text-red-600">{audioError}</p>}
               <div className="mt-auto pt-6">
-                <div className="mb-2 text-sm font-semibold text-gray-900">Live graph JSON</div>
-                <p className="mb-4 text-xs leading-5 text-gray-500">This exact state is debounced for 500ms and emitted as <code className="text-[#ef4a18]">canvas_update</code>.</p>
+                <div className="mb-2 text-sm font-semibold text-gray-900">What the interviewer sees</div>
+                <p className="mb-4 text-xs leading-5 text-gray-500">Your drawing as data. It updates shortly after every change.</p>
                 <pre className="max-h-[300px] overflow-auto rounded-lg border border-[#e8e1da] bg-white p-3 text-[11px] leading-5 text-gray-600 shadow-sm">{graphJson}</pre>
               </div>
             </aside>

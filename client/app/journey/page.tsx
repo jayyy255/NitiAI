@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Upload, FileText, User, Phone, MapPin, Calendar } from "lucide-react"
@@ -17,11 +17,50 @@ interface OnboardingData {
   gender: string
   location: string
   role: string
+  otherRole: string
   currentStatus: string
   experience: string
   skills: string[]
   resumeUrl?: string
   resumeAutoFill: boolean
+}
+
+const genders = [
+  { id: "male", label: "Male" },
+  { id: "female", label: "Female" },
+  { id: "other", label: "Other" },
+  { id: "prefer-not-to-say", label: "Prefer not to say" },
+]
+
+const roles = [
+  { id: "software-engineer", label: "Software Engineer", desc: "Building applications & systems" },
+  { id: "data-scientist", label: "Data Scientist", desc: "Analyzing data & insights" },
+  { id: "product-manager", label: "Product Manager", desc: "Leading product strategy" },
+  { id: "designer", label: "Designer", desc: "Creating user experiences" },
+  { id: "marketing", label: "Marketing", desc: "Growth & brand building" },
+  { id: "other", label: "Other", desc: "Different profession" },
+]
+
+const currentStatuses = [
+  { id: "student", label: "Student", desc: "Currently studying" },
+  { id: "graduated", label: "Graduated", desc: "Recently completed studies" },
+  { id: "working", label: "Working", desc: "Currently employed" },
+]
+
+const experienceLevels = [
+  { id: "beginner", label: "Beginner", desc: "Just starting out (0-1 years)" },
+  { id: "junior", label: "Junior", desc: "Early career (1-3 years)" },
+  { id: "mid", label: "Mid-Level", desc: "Experienced (3-5 years)" },
+  { id: "senior", label: "Senior", desc: "Advanced (5-8 years)" },
+]
+
+const SKILLS: Record<string, string[]> = {
+  "software-engineer": ["JavaScript", "TypeScript", "Python", "Java", "React", "Node.js", "SQL", "Docker", "AWS", "Git"],
+  "data-scientist": ["Python", "SQL", "Pandas", "Machine Learning", "Statistics", "TensorFlow", "Tableau", "Excel"],
+  "product-manager": ["Product Strategy", "Roadmapping", "User Research", "Agile", "Analytics", "SQL", "A/B Testing", "Stakeholder Management"],
+  designer: ["Figma", "UI Design", "UX Research", "Prototyping", "Wireframing", "Design Systems", "HTML", "CSS"],
+  marketing: ["SEO", "Content Writing", "Google Analytics", "Social Media", "Email Marketing", "Copywriting", "Google Ads", "Canva"],
+  other: ["Excel", "Project Management", "Communication", "Data Analysis", "Writing", "Research", "Presentations", "Teamwork"],
 }
 
 export default function JourneyOnboarding() {
@@ -35,11 +74,13 @@ export default function JourneyOnboarding() {
     gender: "",
     location: "",
     role: "",
+    otherRole: "",
     currentStatus: "",
     experience: "",
     skills: [],
     resumeAutoFill: false,
   })
+  const [skillInput, setSkillInput] = useState("")
   const [isComplete, setIsComplete] = useState(false)
   const [resumeFile, setResumeFile] = useState<File | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -53,60 +94,27 @@ export default function JourneyOnboarding() {
     }
   }, [authLoading, isAuthenticated, router])
 
-  // Pre-fill form with user data if available
+  // Continue where the person stopped, with what they already entered. Only once: a later refresh
+  // of the user must not jump to another step.
+  const prefilled = useRef(false)
   useEffect(() => {
-    if (user) {
-      setFormData(prev => ({
-        ...prev,
-        name: user.name || prev.name,
-        phone: user.phone || prev.phone,
-        location: user.location || prev.location,
-        age: user.age?.toString() || prev.age,
-      }))
-
-      if (user.onboarding_step && user.onboarding_step > 0) {
-        setStep(user.onboarding_step)
-      }
-    }
+    if (!user || prefilled.current) return
+    prefilled.current = true
+    const goal = user.career_goal_short || ""
+    const known = roles.find((r) => r.label === goal || r.id === goal)
+    setFormData(prev => ({
+      ...prev,
+      name: user.name || prev.name,
+      phone: user.phone || prev.phone,
+      location: user.location || prev.location,
+      age: user.age?.toString() || prev.age,
+      role: known ? known.id : goal ? "other" : prev.role,
+      otherRole: known ? prev.otherRole : goal,
+      currentStatus: currentStatuses.some((s) => s.id === user.availability_timeline) ? user.availability_timeline! : prev.currentStatus,
+    }))
+    if (user.onboarding_completed) setIsComplete(true)
+    setStep(Math.min(user.onboarding_step || 0, 3))
   }, [user])
-
-  const genders = [
-    { id: "male", label: "Male" },
-    { id: "female", label: "Female" },
-    { id: "other", label: "Other" },
-    { id: "prefer-not-to-say", label: "Prefer not to say" },
-  ]
-
-  const roles = [
-    { id: "software-engineer", label: "Software Engineer", desc: "Building applications & systems" },
-    { id: "data-scientist", label: "Data Scientist", desc: "Analyzing data & insights" },
-    { id: "product-manager", label: "Product Manager", desc: "Leading product strategy" },
-    { id: "designer", label: "Designer", desc: "Creating user experiences" },
-    { id: "marketing", label: "Marketing", desc: "Growth & brand building" },
-    { id: "other", label: "Other", desc: "Different profession" },
-  ]
-
-  const currentStatuses = [
-    { id: "student", label: "Student", desc: "Currently studying" },
-    { id: "graduated", label: "Graduated", desc: "Recently completed studies" },
-    { id: "working", label: "Working", desc: "Currently employed" },
-  ]
-
-  const experienceLevels = [
-    { id: "beginner", label: "Beginner", desc: "Just starting out (0-1 years)" },
-    { id: "junior", label: "Junior", desc: "Early career (1-3 years)" },
-    { id: "mid", label: "Mid-Level", desc: "Experienced (3-5 years)" },
-    { id: "senior", label: "Senior", desc: "Advanced (5-8 years)" },
-  ]
-
-  const skillCategories = [
-    { id: "programming", label: "Programming", desc: "Languages, frameworks, tools" },
-    { id: "frontend", label: "Frontend", desc: "React, Vue, UI/UX" },
-    { id: "backend", label: "Backend", desc: "APIs, databases" },
-    { id: "mobile", label: "Mobile", desc: "iOS, Android" },
-    { id: "cloud", label: "Cloud", desc: "AWS, Azure, Docker" },
-    { id: "data", label: "Data", desc: "SQL, Python, ML" },
-  ]
 
   const handleNext = async () => {
     if (step === 0) {
@@ -146,15 +154,21 @@ export default function JourneyOnboarding() {
   }
 
   const handleRoleSelect = async (roleId: string) => {
-    setFormData({ ...formData, role: roleId })
+    setFormData((prev) => ({ ...prev, role: roleId }))
+    if (roleId === "other") return // the person types it first
+    await saveRole(roles.find((r) => r.id === roleId)!.label)
+  }
 
+  const roleName = () => formData.role === "other" ? formData.otherRole.trim() : roles.find((r) => r.id === formData.role)?.label || ""
+
+  const saveRole = async (role: string) => {
     setIsSaving(true)
     setApiError(null)
 
     try {
       const result = await submitCareerGoals({
-        role: roleId,
-        status: formData.currentStatus || "student", 
+        role,
+        status: formData.currentStatus || undefined,
       })
 
       if (result.error) {
@@ -179,7 +193,7 @@ export default function JourneyOnboarding() {
 
     try {
       const result = await submitCareerGoals({
-        role: formData.role,
+        role: roleName(),
         status: formData.currentStatus,
         experience: formData.experience,
       })
@@ -214,15 +228,8 @@ export default function JourneyOnboarding() {
           return
         }
 
-        setFormData({ ...formData, resumeUrl: file.name, resumeAutoFill: true })
-
-        if (result.data) {
-          setFormData((prev) => ({
-            ...prev,
-            resumeAutoFill: true,
-            skills: prev.skills.length === 0 ? ["programming", "frontend", "backend"] : prev.skills,
-          }))
-        }
+        // The skills are read from the resume on the server.
+        setFormData((prev) => ({ ...prev, resumeUrl: file.name, resumeAutoFill: true }))
       } catch (error) {
         setApiError("Failed to upload resume. Please try again.")
       }
@@ -237,7 +244,7 @@ export default function JourneyOnboarding() {
 
     try {
       const result = await submitSkills({
-        skills: formData.skills.length > 0 ? formData.skills : ["general"],
+        skills: formData.skills,
       })
 
       if (result.error) {
@@ -259,10 +266,16 @@ export default function JourneyOnboarding() {
     setIsSaving(false)
   }
 
-  const handleManualComplete = () => {
-    setFormData({ ...formData, resumeAutoFill: false })
-    handleComplete()
+  const addSkills = () => {
+    const typed = skillInput.split(",").map((s) => s.trim()).filter(Boolean)
+    setFormData((prev) => ({ ...prev, skills: [...prev.skills, ...typed.filter((s) => !prev.skills.some((x) => x.toLowerCase() === s.toLowerCase()))] }))
+    setSkillInput("")
   }
+
+  const toggleSkill = (skill: string) => setFormData((prev) => ({
+    ...prev,
+    skills: prev.skills.includes(skill) ? prev.skills.filter((s) => s !== skill) : [...prev.skills, skill],
+  }))
 
   const handleStart = () => {
     router.push("/dashboard")
@@ -271,9 +284,9 @@ export default function JourneyOnboarding() {
   const canProceed = () => {
     switch (step) {
       case 0:
-        return formData.name && formData.age && formData.phone && formData.gender && formData.location
+        return formData.name.trim() && Number(formData.age) >= 13 && Number(formData.age) <= 100 && formData.phone && formData.gender && formData.location
       case 1:
-        return formData.role
+        return roleName()
       case 2:
         return formData.currentStatus && formData.experience
       case 3:
@@ -436,6 +449,13 @@ export default function JourneyOnboarding() {
                   ))}
                 </div>
 
+                {formData.role === "other" && (
+                  <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (roleName()) void saveRole(roleName()) }}>
+                    <FieldBox label="Your role" value={formData.otherRole} onChange={(e) => setFormData({ ...formData, otherRole: e.target.value })} disabled={isSaving} />
+                    <AuthButton type="submit" disabled={!roleName() || isSaving}>{isSaving ? "Saving..." : "Continue"}</AuthButton>
+                  </form>
+                )}
+
                 <div className="mt-auto pt-8 flex">
                   <button onClick={handleBack} disabled={isSaving} className="inline-flex h-12 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 px-6 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-white/20 dark:bg-white/5 dark:text-white dark:hover:bg-white/10 disabled:opacity-50">
                     ← Back
@@ -532,7 +552,7 @@ export default function JourneyOnboarding() {
                     <div className="flex items-center justify-between mb-4">
                       <div>
                         <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Upload Resume</h3>
-                        <p className="text-sm text-slate-600 dark:text-slate-400 font-medium">Auto-fill your profile details</p>
+                        <p className="text-sm text-slate-600 dark:text-slate-400 font-medium">PDF, DOCX or TXT, up to 5 MB</p>
                       </div>
                       <div className="p-3 bg-slate-200 dark:bg-white/10 rounded-[10px]">
                         <Upload className="w-5 h-5 text-slate-800 dark:text-white" />
@@ -540,7 +560,7 @@ export default function JourneyOnboarding() {
                     </div>
                     <input
                       type="file"
-                      accept=".pdf,.doc,.docx"
+                      accept=".pdf,.docx,.txt"
                       onChange={handleResumeUpload}
                       className="hidden"
                       id="resume-upload"
@@ -573,34 +593,41 @@ export default function JourneyOnboarding() {
 
                   {!formData.resumeAutoFill && (
                     <div className="rounded-[10px] border border-slate-300 p-6 dark:border-white/10 dark:bg-white/5 bg-slate-50/80">
-                      <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-1">Select Skills</h3>
-                      <p className="text-sm text-slate-600 dark:text-slate-400 font-medium mb-4">Or choose from the list below</p>
+                      <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-1">Your skills</h3>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 font-medium mb-4">Choose from the list or type your own</p>
                       
                       <div className="grid gap-2 grid-cols-2">
-                        {skillCategories.map((skill) => {
-                          const isSelected = formData.skills.includes(skill.id)
+                        {[...new Set([...(SKILLS[formData.role] || SKILLS.other), ...formData.skills])].map((skill) => {
+                          const isSelected = formData.skills.includes(skill)
                           return (
                             <button
-                              key={skill.id}
-                              onClick={() => {
-                                setFormData({
-                                  ...formData,
-                                  skills: isSelected
-                                    ? formData.skills.filter((id) => id !== skill.id)
-                                    : [...formData.skills, skill.id],
-                                })
-                              }}
+                              key={skill}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() => toggleSkill(skill)}
                               disabled={isSaving}
-                              className={`flex h-10 items-center justify-center rounded-[10px] border transition-colors ${
+                              className={`flex min-h-10 items-center justify-center rounded-[10px] border px-2 py-1 transition-colors ${
                                 isSelected
                                   ? "border-slate-900 bg-slate-900 text-white font-semibold dark:border-white dark:bg-white dark:text-slate-900"
                                   : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10 font-medium"
                               }`}
                             >
-                              <span className="text-xs font-semibold">{skill.label}</span>
+                              <span className="text-xs font-semibold">{skill}</span>
                             </button>
                           )
                         })}
+                      </div>
+                      <div className="mt-4 flex gap-2">
+                        <input
+                          value={skillInput}
+                          onChange={(e) => setSkillInput(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addSkills() } }}
+                          placeholder="Add another skill"
+                          aria-label="Add another skill"
+                          maxLength={200}
+                          className="h-10 min-w-0 flex-1 rounded-[10px] border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-white/20 dark:bg-white/5 dark:text-white"
+                        />
+                        <button type="button" onClick={addSkills} disabled={!skillInput.trim()} className="h-10 rounded-[10px] bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40 dark:bg-white dark:text-slate-900">Add</button>
                       </div>
                     </div>
                   )}
@@ -610,7 +637,7 @@ export default function JourneyOnboarding() {
                       ← Back
                     </button>
                     <div className="flex-1">
-                      <AuthButton onClick={formData.resumeAutoFill ? handleComplete : handleManualComplete} disabled={!canProceed() || isSaving}>
+                      <AuthButton onClick={handleComplete} disabled={!canProceed() || isSaving}>
                         {isSaving ? "Completing..." : "Complete Profile"}
                       </AuthButton>
                     </div>

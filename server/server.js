@@ -104,6 +104,7 @@ const io = new Server(server, {
 })
 
 require("./services/peerChat").attach(io)
+require("./services/systemDesignInterview").attach(io)
 
 const PORT = process.env.PORT || 5555
 server.listen(PORT, async () => {

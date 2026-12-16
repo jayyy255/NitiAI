@@ -185,6 +185,9 @@ CREATE TABLE IF NOT EXISTS resume_info (
     improvement_areas  TEXT[],
     missing_elements   TEXT[],
 
+    -- Section order per resume template
+    template_layouts JSONB,
+
     -- Career insights (generated on-demand, cached)
     career_insights JSONB,
     -- Format: {"role_level":"","industries":[],"trajectory":"","recommended_paths":[]}

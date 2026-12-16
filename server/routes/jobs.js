@@ -7,50 +7,6 @@ const engine = require("../services/matchEngine");
 const { scoreJob } = require("../services/matchScorer");
 const { loadMatchProfile, toEngineProfile } = require("../services/profileLoader");
 
-// Shown only when every live source fails. Scored like any other job and flagged as samples.
-const sampleJobs = [
-    {
-        id: "sample-1",
-        title: "Senior Software Engineer - AI/ML",
-        company: "TechCorp",
-        location: "San Francisco, CA",
-        salary: "$180K - $220K",
-        posted: "2 hours ago",
-        description: "Looking for an experienced engineer to build AI-powered features for our core platform using Python and TensorFlow.",
-        url: "https://www.linkedin.com/jobs/view/123456789"
-    },
-    {
-        id: "sample-2",
-        title: "Full-Stack Developer",
-        company: "StartupXYZ",
-        location: "New York, NY",
-        salary: "$140K - $170K",
-        posted: "5 hours ago",
-        description: "Join our fast-growing team to build the next generation platform using React, Node.js, and PostgreSQL.",
-        url: "https://www.linkedin.com/jobs/view/987654321"
-    },
-    {
-        id: "sample-3",
-        title: "Tech Lead - Infrastructure",
-        company: "CloudScale",
-        location: "Remote",
-        salary: "$200K - $250K",
-        posted: "1 day ago",
-        description: "Lead infrastructure initiatives for our cloud-native platform. Kubernetes and AWS experience required.",
-        url: "https://www.linkedin.com/jobs/view/456789123"
-    },
-    {
-        id: "sample-4",
-        title: "Data Scientist",
-        company: "DataMinds",
-        location: "Boston, MA",
-        salary: "$160K - $190K",
-        posted: "3 days ago",
-        description: "Analyze large datasets to derive actionable insights and build predictive models with Python, SQL and machine learning.",
-        url: "https://www.linkedin.com/jobs/view/321654987"
-    }
-];
-
 const RAPIDAPI_HOST = process.env.RAPIDAPI_HOST || "linkedin-job-search-api.p.rapidapi.com";
 const MIN_STORED_RESULTS = 5;
 
@@ -149,28 +105,22 @@ router.post("/linkedin", authenticateToken, async (req, res) => {
 
         // 1) Stored, deduplicated jobs ranked by the Match Engine (hybrid retrieval + rerank).
         const stored = await engine.search({ user_id: userId, query, k: 20 }).catch(() => null);
-        if (stored?.results?.length >= MIN_STORED_RESULTS) {
-            const jobs = stored.results.map((r, i) => toClientJob(r.job, r.match, { position: i + 1, source: r.job.source }));
-            return res.json({ jobs, source: "match-engine", timings: stored.timings });
+        const storedJobs = (stored?.results || []).map((r, i) => toClientJob(r.job, r.match, { position: i + 1, source: r.job.source }));
+        if (storedJobs.length >= MIN_STORED_RESULTS) {
+            return res.json({ jobs: storedJobs, source: "match-engine", timings: stored.timings });
         }
 
         // 2) Live fetch. Persist to the engine (dedup + embed) and score with the engine,
         //    or with the deterministic JS scorer if the engine is down.
         let live = await fetchLiveJobs(title, location);
-        let source = "live";
-        if (!live.length) {
-            live = sampleJobs;
-            source = "sample";
-        }
+        if (!live.length) return res.json({ jobs: storedJobs, source: storedJobs.length ? "match-engine" : "none" });
         live = live.map((j, i) => ({ ...j, id: j.id || `live-${i}-${Buffer.from(`${j.title}|${j.company}`).toString("base64url").slice(0, 16)}` }));
 
-        if (source === "live") {
-            engine.upsertJobs(live.map((j) => ({
-                source: "rapidapi", external_id: j.id, title: j.title, company: j.company, location: j.location,
-                description: j.description, url: j.url, salary_text: typeof j.salary === "string" ? j.salary : null,
-                remote: j.remote || null,
-            }))).catch(() => null);
-        }
+        engine.upsertJobs(live.map((j) => ({
+            source: "rapidapi", external_id: j.id, title: j.title, company: j.company, location: j.location,
+            description: j.description, url: j.url, salary_text: typeof j.salary === "string" ? j.salary : null,
+            remote: j.remote || null,
+        }))).catch(() => null);
 
         const profile = await loadMatchProfile(userId);
         const engineJobs = live.map((j) => ({ id: j.id, title: j.title, company: j.company, location: j.location, description: j.description, remote: !!j.remote }));
@@ -178,10 +128,10 @@ router.post("/linkedin", authenticateToken, async (req, res) => {
         const matches = scored?.scores?.length === live.length ? scored.scores : live.map((j) => scoreJob(profile, j));
 
         const jobs = live
-            .map((j, i) => toClientJob(j, matches[i], { source }))
+            .map((j, i) => toClientJob(j, matches[i], { source: "live" }))
             .sort((a, b) => b.match - a.match)
             .map((j, i) => ({ ...j, position: i + 1 }));
-        return res.json({ jobs, source, scoring: scored ? "match-engine" : "fallback" });
+        return res.json({ jobs, source: "live", scoring: scored ? "match-engine" : "fallback" });
     } catch (error) {
         console.error("Error in /api/jobs/linkedin:", error);
         res.status(500).json({ error: "Failed to fetch jobs" });
@@ -199,11 +149,15 @@ router.post("/applications", authenticateToken, async (req, res) => {
 
         const result = await pool.query(
             `INSERT INTO job_applications (user_id, job_id, job_title, company, location, job_url, status)
-             VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, 'applied'))
+             VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::text, 'applied'))
              ON CONFLICT (user_id, job_id)
              DO UPDATE SET
-                status = COALESCE($7, job_applications.status),
-                applied_at = NOW(),
+                -- Applying moves a saved job on; saving again never moves an application back.
+                status = CASE WHEN $7::text = 'saved' THEN job_applications.status
+                              WHEN $7::text IS NULL AND job_applications.status <> 'saved' THEN job_applications.status
+                              ELSE COALESCE($7::text, 'applied') END,
+                applied_at = CASE WHEN job_applications.status = 'saved' AND $7::text IS DISTINCT FROM 'saved' THEN NOW()
+                                  ELSE job_applications.applied_at END,
                 updated_at = NOW()
              RETURNING *`,
             [user_id, job_id, job_title, company || "Unknown Company", location || "Remote", job_url, status || null]

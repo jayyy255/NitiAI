@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { DynamicNavbar } from "@/components/dynamic-navbar";
 import { ProtectedRoute } from "@/components/protected-route";
 import { authHeaders } from "@/lib/api";
+import { toaster } from "@/lib/toaster";
 import {
   Sparkles,
   Mic,
@@ -80,7 +81,7 @@ const SUPPORTED_NATIVE_LANGUAGES = [
   { code: "bn-IN", label: "Bengali (বাংলা)" },
   { code: "pa-IN", label: "Punjabi (ਪੰਜਾਬੀ)" },
   { code: "ml-IN", label: "Malayalam (മലയാളം)" },
-  { code: "or-IN", label: "Odia (ଓଡ଼િଆ)" }
+  { code: "od-IN", label: "Odia (ଓଡ଼િଆ)" }
 ];
 
 interface EvalResult {
@@ -310,7 +311,8 @@ export default function LinguaCoachPage() {
         })
       });
       const evalData = await evalRes.json();
-      setEvalResult(evalData);
+      setEvalResult(evalRes.ok ? evalData : null);
+      if (!evalRes.ok) toaster.create({ title: "No score this time", description: evalData.error || "Please try again in a minute.", type: "error" });
 
       // 2. Run Sarvam LinguaCraft Native Mentorship & Bridge
       const bridgeRes = await fetch(`${backendUrl}/api/language-eval/assist-bridge`, {
@@ -606,10 +608,10 @@ export default function LinguaCoachPage() {
                       English Evaluation Pipeline
                     </span>
                     <div className="flex items-center gap-1 bg-slate-100 px-3 py-1 rounded-full">
-                      <span className={`text-sm font-black ${evalResult.totalScore < 14 ? "text-amber-600" : "text-emerald-600"}`}>
+                      <span className={`text-sm font-black ${evalResult.totalScore < 24 ? "text-[#b5350c]" : "text-[#1f6b3a]"}`}>
                         {evalResult.totalScore}
                       </span>
-                      <span className="text-[10px] text-slate-400 font-bold">/ 20</span>
+                      <span className="text-[10px] text-slate-500 font-bold">/ 40</span>
                     </div>
                   </div>
 
@@ -652,7 +654,7 @@ export default function LinguaCoachPage() {
                 <div className="bg-white border border-slate-200/80 rounded-3xl p-6 text-center space-y-3 text-slate-400">
                   <Award className="w-8 h-8 mx-auto text-slate-300" />
                   <p className="text-xs font-semibold">
-                    Submit your explanation to view your English Evaluation Pipeline breakdown (/20).
+                    Submit your explanation to view your English Evaluation Pipeline breakdown (out of 40).
                   </p>
                 </div>
               )}

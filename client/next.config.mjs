@@ -14,6 +14,28 @@ const nextConfig = {
     unoptimized: true,
   },
   serverExternalPackages: [],
+  // These addresses only ever showed made-up sample data. Old links now open the real page.
+  async redirects() {
+    const moved = {
+      '/insights': '/dashboard',
+      '/career-persona': '/dashboard',
+      '/career-path': '/ai-planner',
+      '/career-intelligence': '/job-trends',
+      '/skill-gap': '/match-analysis',
+      '/learning': '/ai-planner',
+      '/resume': '/resume-builder',
+      '/journey/career-path': '/ai-planner',
+      '/journey/career-persona': '/dashboard',
+      '/journey/interview-prep': '/interview',
+      '/journey/job-trends': '/job-trends',
+      '/journey/learning-guide': '/ai-planner',
+      '/journey/peer-learning': '/peer-learning',
+      '/journey/portfolio': '/portfolio-templates',
+      '/journey/progress-dashboard': '/ai-planner',
+      '/journey/resume-builder': '/resume-builder',
+    }
+    return Object.entries(moved).map(([source, destination]) => ({ source, destination, permanent: false }))
+  },
   async rewrites() {
     return [
       {

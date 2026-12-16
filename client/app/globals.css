@@ -270,3 +270,8 @@
       calc(34 * var(--size)) calc(12 * var(--size));
   }
 }
+
+/* Indian scripts have marks above and below the letters: the tight line height of English headings cuts into them. */
+html[lang]:not([lang="en"]) :is(h1, h2, h3) {
+  line-height: 1.35;
+}

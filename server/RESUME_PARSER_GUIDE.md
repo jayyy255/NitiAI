@@ -83,8 +83,7 @@ Response (in ~10-15 seconds):
   },
   "next_steps": {
     "get_recommendations": "/api/resume/recommendations",
-    "get_development_plan": "/api/resume/development-plan",
-    "get_career_insights": "/api/resume/career-insights"
+    "get_development_plan": "/api/resume/development-plan"
   }
 }
 ```
@@ -119,10 +118,6 @@ Response (in ~10-20 seconds):
 GET /api/resume/analysis
 Authorization: Bearer <token>
 
-# Get Career Insights (instant - already stored)
-GET /api/resume/career-insights
-Authorization: Bearer <token>
-
 # Get Development Plan (instant - cached from recommendations)
 GET /api/resume/development-plan
 Authorization: Bearer <token>
@@ -137,7 +132,6 @@ Authorization: Bearer <token>
 | `POST /api/resume/upload` | 10-15s | Only parsing resume |
 | `GET /api/resume/recommendations` | 10-20s | AI generates fresh recommendations |
 | `GET /api/resume/analysis` | <1s | Already stored in DB |
-| `GET /api/resume/career-insights` | <1s | Already stored in DB |
 | `GET /api/resume/development-plan` | <1s | Cached from last recommendation |
 
 ---

@@ -45,7 +45,7 @@ export function useLanguageEval() {
         const data: LanguageEvalResult = await res.json();
         setEvalResult(data);
 
-        // Threshold check: if totalScore < 8 (out of 20), trigger bridge modal
+        // Below 24 out of 40 the modal offers help
         if (data.requiresBridge || data.totalScore < 24) {
           setIsBridgeModalOpen(true);
         }

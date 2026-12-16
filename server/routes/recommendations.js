@@ -6,6 +6,32 @@ const engine = require("../services/matchEngine");
 const { scoreJob } = require("../services/matchScorer");
 const { loadMatchProfile } = require("../services/profileLoader");
 const roleCatalog = require("../services/roleCatalog");
+const { closestRole } = require("../services/roleMatch");
+const { yearsOfExperience } = require("../services/voiceInterview");
+const resumeService = require("./resumeParser");
+
+const insightJobs = new Map(); // user id -> "running", or the time after which a failed one may be tried again
+
+/** Writes and stores the AI insights in the background, once per user at a time. Returns whether they are on their way. */
+function startInsights(userId, profile) {
+    const job = insightJobs.get(userId);
+    if (job === "running") return true;
+    if (job > Date.now()) return false;
+    insightJobs.set(userId, "running");
+    resumeService.generateCareerDashboard(profile).then(async (insights) => {
+        await pool.query(
+            `INSERT INTO resume_info (user_id, career_insights, updated_at) VALUES ($1, $2, NOW())
+             ON CONFLICT (user_id) DO UPDATE SET career_insights = $2, updated_at = NOW()`,
+            [userId, insights]
+        );
+        insightJobs.delete(userId);
+    }).catch((err) => {
+        console.error("Career insights failed:", err.message);
+        insightJobs.set(userId, Date.now() + 5 * 60 * 1000);
+        setTimeout(() => { if (insightJobs.get(userId) !== "running") insightJobs.delete(userId); }, 5 * 60 * 1000).unref();
+    });
+    return true;
+}
 
 /**
  * @route GET /api/recommendations/career
@@ -18,29 +44,24 @@ router.get("/career", authenticateToken, async (req, res) => {
     try {
         const profile = await loadMatchProfile(userId);
         const market = await engine.marketTrends(30).catch(() => null);
-        const demandByRole = new Map((market?.roles || []).map((r) => [r.role.toLowerCase(), r]));
 
         // candidate roles: the catalogue plus anything the user said they want
         const candidates = [...roleCatalog];
         for (const role of profile.preferred_roles) {
-            const known = candidates.some((c) => c.title.toLowerCase() === String(role).toLowerCase());
-            if (!known && role) candidates.push({ title: role, min_years: null, skills: [], user_defined: true });
+            if (!role || candidates.some((c) => c.title.toLowerCase() === String(role).toLowerCase())) continue;
+            // "Backend Engineer" and "Backend Developer" are one role: show it once, with the user's name for it.
+            const near = closestRole(role, candidates, (c) => c.title);
+            if (near) candidates.splice(candidates.indexOf(near), 1);
+            candidates.push({ title: role, min_years: near?.min_years ?? null, skills: near?.skills || [], user_defined: true });
         }
 
         const recommendations = candidates.map((role) => {
-            // user-defined roles have no skill list; borrow the closest catalogue entry's skills
-            let skills = role.skills;
-            if (!skills.length) {
-                const words = String(role.title).toLowerCase().split(/\W+/);
-                const near = roleCatalog.find((c) => words.some((w) => w.length > 3 && c.title.toLowerCase().includes(w)));
-                skills = near ? near.skills : [];
-            }
-            const m = scoreJob(profile, { title: role.title, skills, min_years: role.min_years, description: "", location: "Remote" });
+            const m = scoreJob(profile, { title: role.title, skills: role.skills, min_years: role.min_years, description: "", location: "Remote" });
             // location is not meaningful for a career path; re-weight without it
             const w = { ...m.weights, location: 0 };
             const totalW = Object.values(w).reduce((a, b) => a + b, 0);
             const score = Math.round((100 * Object.entries(w).reduce((acc, [k, v]) => acc + v * m.components[k], 0)) / totalW);
-            const demand = [...demandByRole.entries()].find(([k]) => k.includes(role.title.toLowerCase().split(" ")[0]))?.[1];
+            const demand = closestRole(role.title, (market?.roles || []).filter((r) => r.postings > 0), (r) => r.role);
             const reasonParts = [];
             if (m.matched_skills.length) reasonParts.push(`You already have ${m.matched_skills.slice(0, 4).join(", ")}`);
             if (m.missing_skills.length) reasonParts.push(`learn ${m.missing_skills.slice(0, 3).join(", ")} to close the gap`);
@@ -131,11 +152,13 @@ router.get("/dashboard", authenticateToken, async (req, res) => {
         const resumeResult = await pool.query(
             `SELECT professional_title, years_of_experience, professional_summary,
                     technical_skills, soft_skills, completeness_score, ats_score,
-                    career_insights, education, experience, projects
+                    career_insights, education, experience, projects, parsed_successfully
              FROM resume_info WHERE user_id = $1`,
             [userId]
         );
-        const resumeInfo = resumeResult.rows[0];
+        // Someone without a resume can still have a row: it stores the AI insights.
+        const resumeRow = resumeResult.rows[0];
+        const resumeInfo = resumeRow?.parsed_successfully ? resumeRow : undefined;
 
         // 7. Fetch Peer Meetings
         const peerResult = await pool.query(
@@ -144,26 +167,10 @@ router.get("/dashboard", authenticateToken, async (req, res) => {
         );
         const peerMeetingsCount = parseInt(peerResult.rows[0]?.meeting_count || 0);
 
-        // 8. Calculate years of experience
-        let calculatedYearsExp = 0;
-
-        // Use resume experience if available, otherwise fall back to experience table
-        const experienceSource = (resumeInfo && resumeInfo.experience && resumeInfo.experience.length > 0)
-            ? resumeInfo.experience
-            : experience;
-
-        if (experienceSource.length > 0) {
-            experienceSource.forEach(exp => {
-                // Handle both formats (resume_info uses start_date, experience table uses start_date)
-                if (exp.start_date) {
-                    const startDate = new Date(exp.start_date);
-                    const endDate = exp.end_date ? new Date(exp.end_date) : new Date();
-                    const years = (endDate - startDate) / (1000 * 60 * 60 * 24 * 365);
-                    calculatedYearsExp += Math.max(0, years);
-                }
-            });
-        }
-        calculatedYearsExp = Math.round(calculatedYearsExp);
+        // 8. Years of experience from the job dates (the resume's jobs when there is a resume)
+        const jobs = resumeInfo?.experience?.length ? resumeInfo.experience
+            : experience.map((e) => ({ start_date: e.start_date && new Date(e.start_date).toISOString().slice(0, 10), end_date: e.end_date ? new Date(e.end_date).toISOString().slice(0, 10) : "Present" }));
+        const calculatedYearsExp = yearsOfExperience(jobs);
 
         // 9. Build comprehensive profile for AI analysis
         // PRIORITIZE RESUME INFO as requested
@@ -210,34 +217,9 @@ router.get("/dashboard", authenticateToken, async (req, res) => {
             preferred_work_mode: user.preferred_work_mode
         };
 
-        // 10. Generate AI-powered career dashboard
-        const resumeService = require('./resumeParser');
-        let careerDashboard;
-
-        // Check if we have cached insights and they are in the correct format (Dashboard format)
-        if (resumeInfo && resumeInfo.career_insights && resumeInfo.career_insights.recommended_career_paths) {
-            console.log("Using cached career insights for user:", userId);
-            careerDashboard = resumeInfo.career_insights;
-        } else {
-            console.log("Generating new career insights for user:", userId);
-            careerDashboard = await resumeService.generateCareerDashboard(comprehensiveProfile);
-
-            // Cache the result if successful
-            if (careerDashboard && !careerDashboard.error) {
-                try {
-                    await pool.query(
-                        `INSERT INTO resume_info (user_id, career_insights, updated_at)
-                         VALUES ($1, $2, NOW())
-                         ON CONFLICT (user_id)
-                         DO UPDATE SET career_insights = $2, updated_at = NOW()`,
-                        [userId, careerDashboard]
-                    );
-                    console.log("Cached career insights for user:", userId);
-                } catch (cacheErr) {
-                    console.error("Failed to cache career insights:", cacheErr);
-                }
-            }
-        }
+        // 10. AI goals and next steps. Writing them can take a minute, so the page gets everything else now and asks again.
+        const careerDashboard = resumeRow?.career_insights?.career_trajectory?.short_term_goal ? resumeRow.career_insights : null;
+        const insightsPending = !careerDashboard && startInsights(userId, comprehensiveProfile);
 
         // 11. Calculate profile completeness
         const profileCompleteness = calculateProfileCompleteness(user, skills, education, experience, preferences, resumeInfo, peerMeetingsCount);
@@ -258,6 +240,7 @@ router.get("/dashboard", authenticateToken, async (req, res) => {
 
             // AI-Generated Career Data
             career_dashboard: careerDashboard,
+            insights_pending: insightsPending,
 
             // Quick Stats for Dashboard Cards
             quick_stats: {
@@ -346,7 +329,7 @@ function calculateProfileCompleteness(user, skills, education, experience, prefe
  */
 router.get("/trending", authenticateToken, async (req, res) => {
     try {
-        // Live: aggregate stored RapidAPI + Adzuna postings (match engine). Falls back to a static snapshot.
+        // Live: aggregate stored RapidAPI + Adzuna postings (match engine). Without postings there is nothing to report.
         const market = await engine.marketTrends(30).catch(() => null);
         if (market && market.total_postings > 0) {
             const rising = new Map((market.rising_skills || []).map((r) => [r.skill, r.growth_pct]));
@@ -369,66 +352,7 @@ router.get("/trending", authenticateToken, async (req, res) => {
             });
         }
 
-        const trendingData = {
-            trending_roles_2026: [
-                {
-                    title: "AI/ML Engineer",
-                    demand_level: "Very High",
-                    growth_rate: "+45%",
-                    why_trending: "Explosion of AI applications across all industries"
-                },
-                {
-                    title: "Cloud Solutions Architect",
-                    demand_level: "Very High",
-                    growth_rate: "+38%",
-                    why_trending: "Continued cloud migration and multi-cloud strategies"
-                },
-                {
-                    title: "Cybersecurity Engineer",
-                    demand_level: "Very High",
-                    growth_rate: "+35%",
-                    why_trending: "Rising cyber threats and compliance requirements"
-                },
-                {
-                    title: "Data Engineer",
-                    demand_level: "High",
-                    growth_rate: "+32%",
-                    why_trending: "Data-driven decision making becoming critical"
-                },
-                {
-                    title: "DevOps/Platform Engineer",
-                    demand_level: "High",
-                    growth_rate: "+28%",
-                    why_trending: "Automation and infrastructure-as-code adoption"
-                }
-            ],
-            fast_growing_industries: [
-                {
-                    industry: "Artificial Intelligence",
-                    growth_rate: "+45%",
-                    key_roles: ["ML Engineer", "AI Researcher", "Prompt Engineer", "MLOps Engineer"]
-                },
-                {
-                    industry: "Cybersecurity",
-                    growth_rate: "+35%",
-                    key_roles: ["Security Engineer", "Penetration Tester", "SOC Analyst", "Security Architect"]
-                },
-                {
-                    industry: "Green Technology",
-                    growth_rate: "+30%",
-                    key_roles: ["Sustainability Analyst", "Clean Energy Engineer", "ESG Consultant"]
-                },
-                {
-                    industry: "HealthTech",
-                    growth_rate: "+28%",
-                    key_roles: ["Health Data Scientist", "Biotech Engineer", "Digital Health Product Manager"]
-                }
-            ],
-            last_updated: new Date().toISOString(),
-            source: "static snapshot (match engine unavailable or no stored jobs yet)"
-        };
-
-        res.json(trendingData);
+        res.status(503).json({ error: "There are no stored job postings to count yet." });
 
     } catch (err) {
         console.error("Trending data error:", err);

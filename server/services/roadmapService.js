@@ -1,7 +1,63 @@
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+const { completeText } = require("./llmText");
 
-// Initialize Gemini AI (using Google's Gemini instead of OpenAI for this implementation)
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "");
+const CATEGORIES = ["learning", "project", "practice", "reading"];
+const PRIORITIES = ["low", "medium", "high", "critical"];
+const DIFFICULTIES = ["beginner", "intermediate", "advanced"];
+
+const text = (v, max) => (typeof v === "string" || typeof v === "number" ? String(v).trim().slice(0, max) : "");
+const oneOf = (v, allowed, fallback) => (allowed.includes(String(v).toLowerCase()) ? String(v).toLowerCase() : fallback);
+const whole = (v, min, max, fallback) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= min ? Math.min(n, max) : fallback;
+};
+
+/**
+ * Make an AI roadmap safe to store: every row has a title, values the database accepts,
+ * and prerequisites that point to an earlier task. Returns null when nothing usable is left.
+ */
+function normalizeRoadmap(raw, goal = "Software Engineer") {
+    if (!raw || !Array.isArray(raw.milestones)) return null;
+    const milestones = [];
+    const newIndex = new Map(); // the AI's task number -> ours, as unusable tasks are dropped
+    let seen = 0, kept = 0;
+    for (const m of raw.milestones.slice(0, 8)) {
+        const tasks = [];
+        for (const t of Array.isArray(m && m.tasks) ? m.tasks.slice(0, 10) : []) {
+            const original = seen++;
+            const description = text(t && t.description, 1000);
+            const title = text(t && (t.title || t.name), 200) || description.split(/[.\n]/)[0].slice(0, 100);
+            if (!title) continue;
+            const prerequisites = (Array.isArray(t.prerequisite_task_indices) ? t.prerequisite_task_indices : [])
+                .map((i) => newIndex.get(Number(i))).filter((i) => i !== undefined);
+            newIndex.set(original, kept++);
+            tasks.push({
+                title, description,
+                category: oneOf(t.category, CATEGORIES, "learning"),
+                priority: oneOf(t.priority, PRIORITIES, "medium"),
+                difficulty: oneOf(t.difficulty, DIFFICULTIES, "beginner"),
+                estimated_hours: whole(t.estimated_hours, 1, 400, 5),
+                deadline_days_from_start: whole(t.deadline_days_from_start, 1, 730, null),
+                sequence_order: kept,
+                resources: (Array.isArray(t.resources) ? t.resources : []).filter((r) => typeof r === "string").slice(0, 5).map((r) => r.slice(0, 500)),
+                prerequisite_task_indices: [...new Set(prerequisites)],
+            });
+        }
+        if (!tasks.length) continue;
+        milestones.push({
+            title: text(m.title || m.name, 200) || `Step ${milestones.length + 1}`,
+            description: text(m.description, 1000),
+            sequence_order: milestones.length + 1,
+            tasks,
+        });
+    }
+    if (!milestones.length) return null;
+    return {
+        title: text(raw.title, 200) || `Your path to ${text(goal, 100) || "Software Engineer"}`,
+        description: text(raw.description, 1000),
+        estimated_total_hours: milestones.flatMap((m) => m.tasks).reduce((sum, t) => sum + t.estimated_hours, 0),
+        milestones,
+    };
+}
 
 /**
  * Generate personalized career roadmap based on user profile
@@ -62,41 +118,15 @@ OUTPUT FORMAT (JSON):
 Generate the roadmap now:`;
 
     try {
-        if (process.env.SARVAM_API_KEY) {
-            const sarvamService = require("./sarvamService");
-            const rawOutput = await sarvamService.generateCompletion(
-                prompt + "\n\nReturn ONLY a valid JSON object matching the requested schema.",
-                "You are an AI career planner.",
-                "sarvam-105b"
-            );
-            let cleanJson = rawOutput.replace(/```json\n?|\n?```/g, '').trim();
-            const firstBrace = cleanJson.indexOf('{');
-            const lastBrace = cleanJson.lastIndexOf('}');
-            if (firstBrace !== -1 && lastBrace !== -1) {
-                cleanJson = cleanJson.substring(firstBrace, lastBrace + 1);
-                try {
-                    return JSON.parse(cleanJson);
-                } catch (e) {
-                    console.warn("Sarvam roadmap JSON parse error:", e.message);
-                }
-            }
-        }
-
-        if (process.env.GEMINI_API_KEY) {
-            const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || "gemini-flash-latest" });
-            const result = await model.generateContent(prompt);
-            const response = await result.response;
-            const text = response.text();
-            let jsonText = text;
-            const jsonMatch = text.match(/```json\n?([\s\S]*?)\n?```/);
-            if (jsonMatch) jsonText = jsonMatch[1];
-            return JSON.parse(jsonText);
-        }
-
-        return generateFallbackRoadmap(userProfile);
+        return await completeText({
+            system: "You are an AI career planner. Number tasks from 0 across the whole roadmap for prerequisite_task_indices.",
+            messages: [{ role: "user", content: prompt }],
+            json: true,
+            accept: (reply) => normalizeRoadmap(JSON.parse(reply.slice(reply.indexOf("{"), reply.lastIndexOf("}") + 1)), career_goal),
+        });
     } catch (error) {
-        console.warn("AI Roadmap Generation Warning, using fallback:", error.message);
-        return generateFallbackRoadmap(userProfile);
+        console.warn("AI roadmap unavailable, using the built-in one:", error.message);
+        return { ...normalizeRoadmap(generateFallbackRoadmap(userProfile), career_goal), source: "template" };
     }
 }
 
@@ -365,5 +395,6 @@ function generateFallbackRoadmap(userProfile) {
 }
 
 module.exports = {
-    generateRoadmap
+    generateRoadmap,
+    normalizeRoadmap
 };

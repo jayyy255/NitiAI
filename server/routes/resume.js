@@ -7,6 +7,18 @@ const matchEngine = require("../services/matchEngine");
 const multer = require("multer");
 const pdf = require("pdf-parse");
 const resumeService = require("./resumeParser");
+const { docxText } = require("../services/docx");
+const { yearsOfExperience } = require("../services/voiceInterview");
+const { resumeLatex } = require("../services/latex");
+
+// Browsers without Office installed send DOCX with a generic type, so the extension counts too.
+function fileKind(file) {
+    const ext = String(file.originalname || "").toLowerCase().split(".").pop();
+    if (file.mimetype === "application/pdf" || ext === "pdf") return "pdf";
+    if (file.mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || ext === "docx") return "docx";
+    if (file.mimetype === "text/plain" || ext === "txt") return "txt";
+    return null;
+}
 
 // Configure multer for file uploads
 const upload = multer({
@@ -15,12 +27,8 @@ const upload = multer({
         fileSize: 5 * 1024 * 1024, // 5MB limit
     },
     fileFilter: (req, file, cb) => {
-        const allowedTypes = ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"];
-        if (allowedTypes.includes(file.mimetype)) {
-            cb(null, true);
-        } else {
-            cb(new Error("Invalid file type. Only PDF, DOC, DOCX, and TXT files are allowed."));
-        }
+        if (fileKind(file)) cb(null, true);
+        else cb(Object.assign(new Error("Please upload a PDF, DOCX or TXT file."), { status: 400 }));
     },
 });
 
@@ -41,13 +49,26 @@ async function extractTextFromPDF(buffer) {
  * Extract text from uploaded file
  */
 async function extractTextFromFile(file) {
-    if (file.mimetype === "application/pdf") {
-        return await extractTextFromPDF(file.buffer);
-    } else if (file.mimetype === "text/plain") {
-        return file.buffer.toString("utf-8");
-    } else {
-        throw new Error("File type not yet supported for text extraction");
-    }
+    const kind = fileKind(file);
+    if (kind === "pdf") return extractTextFromPDF(file.buffer);
+    if (kind === "docx") return docxText(file.buffer);
+    return file.buffer.toString("utf-8");
+}
+
+// Upload problems (wrong type, too large) are the user's to fix, so say what is wrong.
+const uploadResume = (req, res, next) => upload.single("resume")(req, res, (err) => {
+    if (!err) return next();
+    res.status(400).json({ error: err.code === "LIMIT_FILE_SIZE" ? "The file is larger than 5 MB." : err.status ? err.message : "The file could not be uploaded." });
+});
+
+/** Analysis values for the database. A failed analysis is stored as "not scored", never as a number. */
+function scoreFields(analysis) {
+    const score = (v) => (v !== undefined && v !== null && v !== "" && Number.isFinite(Number(v)) ? Math.round(Math.min(100, Math.max(0, Number(v)))) : null);
+    const list = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === "string") : []);
+    return {
+        completeness: score(analysis.completeness_score), ats: score(analysis.ats_compatibility_score),
+        strengths: list(analysis.strengths), improvements: list(analysis.improvement_areas), missing: list(analysis.missing_elements),
+    };
 }
 
 /**
@@ -55,7 +76,7 @@ async function extractTextFromFile(file) {
  * @desc Upload and parse resume - FAST version (stores in resume_info table)
  * @access Private
  */
-router.post("/upload", authenticateToken, upload.single("resume"), async (req, res) => {
+router.post("/upload", authenticateToken, uploadResume, async (req, res) => {
     const userId = req.user.id;
     const resumeFile = req.file;
 
@@ -78,6 +99,16 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
         const parsedData = await resumeService.parseResumeBasic(resumeText);
         console.log(`AI parsing completed in ${Date.now() - startTime}ms`);
 
+        // Nothing readable came back: keep whatever resume the user already has.
+        if (!parsedData.name && !(parsedData.technical_skills || []).length && !(parsedData.experience || []).length) {
+            return res.status(502).json({ error: "The AI could not read this resume. Please try again in a minute." });
+        }
+
+        // The AI often leaves this at 0; the dates of the jobs say more.
+        const counted = yearsOfExperience(parsedData.experience || []);
+        const stated = typeof parsedData.years_of_experience === "number" ? Math.max(0, Math.floor(parsedData.years_of_experience)) : null;
+        const years = counted === null && stated === null ? null : Math.max(counted ?? 0, stated ?? 0);
+
         // Also generate AI insights (ATS score, completeness, strengths, improvement areas)
         // This runs once during upload and gets cached
         console.log("Generating AI insights (one-time analysis)...");
@@ -97,11 +128,7 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
             : [];
 
         // Prepare analysis data
-        const completenessScore = Math.min(100, Math.max(0, analysis.completeness_score || 50));
-        const atsScore = Math.min(100, Math.max(0, analysis.ats_compatibility_score || 50));
-        const strengths = Array.isArray(analysis.strengths) ? analysis.strengths : [];
-        const improvementAreas = Array.isArray(analysis.improvement_areas) ? analysis.improvement_areas : [];
-        const missingElements = Array.isArray(analysis.missing_elements) ? analysis.missing_elements : [];
+        const { completeness: completenessScore, ats: atsScore, strengths, improvements: improvementAreas, missing: missingElements } = scoreFields(analysis);
 
         // Single upsert to resume_info table (now includes AI insights)
         await pool.query(
@@ -142,6 +169,7 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
                 strengths = EXCLUDED.strengths,
                 improvement_areas = EXCLUDED.improvement_areas,
                 missing_elements = EXCLUDED.missing_elements,
+                career_insights = NULL, -- written for the previous resume
                 uploaded_at = now(),
                 updated_at = now()`,
             [
@@ -155,7 +183,7 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
                 parsedData.linkedin_url || null,
                 parsedData.portfolio_url || null,
                 parsedData.title || null,
-                typeof parsedData.years_of_experience === 'number' ? parsedData.years_of_experience : null,
+                years,
                 parsedData.summary || null,
                 technicalSkills,
                 softSkills,
@@ -194,7 +222,7 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
             data: {
                 name: parsedData.name,
                 title: parsedData.title,
-                years_of_experience: parsedData.years_of_experience,
+                years_of_experience: years,
                 technical_skills_count: technicalSkills.length,
                 soft_skills_count: softSkills.length,
                 education_count: (parsedData.education || []).length,
@@ -208,8 +236,7 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
             endpoints: {
                 get_resume: "/api/resume/info",
                 get_analysis: "/api/resume/analyze",
-                get_recommendations: "/api/resume/recommendations",
-                get_career_insights: "/api/resume/career-insights"
+                get_recommendations: "/api/resume/recommendations"
             }
         });
 
@@ -221,20 +248,14 @@ router.post("/upload", authenticateToken, upload.single("resume"), async (req, r
             await pool.query(
                 `INSERT INTO resume_info (user_id, resume_source, parsed_successfully, uploaded_at)
                  VALUES ($1, $2, false, now())
-                 ON CONFLICT (user_id) DO UPDATE SET
-                 resume_source = EXCLUDED.resume_source,
-                 parsed_successfully = false,
-                 uploaded_at = now()`,
+                 ON CONFLICT (user_id) DO NOTHING`, // a failed upload does not touch an existing resume
                 [userId, resumeFile.originalname]
             );
         } catch (dbError) {
             console.error("Failed to log upload failure:", dbError);
         }
 
-        res.status(500).json({
-            error: "Failed to parse resume",
-            details: error.message
-        });
+        res.status(error.status === 400 ? 400 : 500).json({ error: error.status === 400 ? error.message : "Failed to parse resume. Please try again in a minute." });
     }
 });
 
@@ -287,7 +308,7 @@ router.get("/info", authenticateToken, async (req, res) => {
                 completeness_score, ats_score, strengths, improvement_areas,
                 career_insights,
                 uploaded_at, updated_at
-             FROM resume_info WHERE user_id = $1`,
+             FROM resume_info WHERE user_id = $1 AND parsed_successfully`,
             [req.user.id]
         );
 
@@ -318,7 +339,7 @@ router.get("/latest", authenticateToken, async (req, res) => {
                     education, experience, projects, certifications,
                     completeness_score, ats_score, strengths, improvement_areas,
                     career_insights, user_id, uploaded_at, updated_at
-             FROM resume_info WHERE user_id = $1`,
+             FROM resume_info WHERE user_id = $1 AND parsed_successfully`,
             [req.user.id]
         );
         if (result.rows.length === 0) {
@@ -374,6 +395,10 @@ router.get("/analyze", authenticateToken, async (req, res) => {
         // Generate fresh analysis
         console.log("Generating resume analysis...");
         const analysis = await resumeService.analyzeResume(resumeData.resume_text);
+        const scores = scoreFields(analysis);
+        if (scores.completeness === null || scores.ats === null) {
+            return res.status(503).json({ error: "The AI could not score your resume right now. Please try again in a minute." });
+        }
 
         // Store the analysis
         await pool.query(
@@ -387,20 +412,16 @@ router.get("/analyze", authenticateToken, async (req, res) => {
              WHERE user_id = $1`,
             [
                 req.user.id,
-                Math.min(100, Math.max(0, analysis.completeness_score || 0)),
-                Math.min(100, Math.max(0, analysis.ats_compatibility_score || 0)),
-                Array.isArray(analysis.strengths) ? analysis.strengths : [],
-                Array.isArray(analysis.improvement_areas) ? analysis.improvement_areas : [],
-                Array.isArray(analysis.missing_elements) ? analysis.missing_elements : []
+                scores.completeness, scores.ats, scores.strengths, scores.improvements, scores.missing
             ]
         );
 
         res.json({
-            completeness_score: analysis.completeness_score,
-            ats_score: analysis.ats_compatibility_score,
-            strengths: analysis.strengths,
-            improvement_areas: analysis.improvement_areas,
-            missing_elements: analysis.missing_elements,
+            completeness_score: scores.completeness,
+            ats_score: scores.ats,
+            strengths: scores.strengths,
+            improvement_areas: scores.improvements,
+            missing_elements: scores.missing,
             cached: false
         });
     } catch (error) {
@@ -446,60 +467,6 @@ router.get("/recommendations", authenticateToken, async (req, res) => {
     } catch (error) {
         console.error("Error generating recommendations:", error);
         res.status(500).json({ error: "Failed to generate recommendations", details: error.message });
-    }
-});
-
-/**
- * @route GET /api/resume/career-insights
- * @desc Get career insights (ON-DEMAND with caching)
- * @access Private
- */
-router.get("/career-insights", authenticateToken, async (req, res) => {
-    try {
-        // Get stored info
-        const resumeResult = await pool.query(
-            `SELECT professional_title, years_of_experience, technical_skills, experience, career_insights
-             FROM resume_info WHERE user_id = $1`,
-            [req.user.id]
-        );
-
-        if (resumeResult.rows.length === 0) {
-            return res.status(404).json({ error: "No resume found. Please upload a resume first." });
-        }
-
-        const profile = resumeResult.rows[0];
-
-        // Return cached if available and not forcing refresh
-        if (profile.career_insights && !req.query.force) {
-            return res.json({
-                ...profile.career_insights,
-                cached: true,
-                message: "Add ?force=true to regenerate insights"
-            });
-        }
-
-        // Generate fresh insights
-        console.log("Generating career insights...");
-        const insights = await resumeService.getCareerInsights({
-            title: profile.professional_title,
-            years_of_experience: profile.years_of_experience,
-            skills: profile.technical_skills || [],
-            experience: profile.experience || []
-        });
-
-        // Cache the insights
-        await pool.query(
-            `UPDATE resume_info SET career_insights = $2::jsonb, updated_at = now() WHERE user_id = $1`,
-            [req.user.id, JSON.stringify(insights)]
-        );
-
-        res.json({
-            ...insights,
-            cached: false
-        });
-    } catch (error) {
-        console.error("Error getting career insights:", error);
-        res.status(500).json({ error: "Failed to get career insights", details: error.message });
     }
 });
 
@@ -732,9 +699,7 @@ router.post("/generate-latex", authenticateToken, async (req, res) => {
     }
 
     try {
-        console.log(`Generating LaTeX for template: ${template}...`);
-        const latexCode = await resumeService.generateLaTeX(data, template);
-        res.json({ latex_code: latexCode });
+        res.json({ latex_code: resumeLatex(data, template) });
     } catch (error) {
         console.error("Error generating LaTeX:", error);
         res.status(500).json({ error: "Failed to generate LaTeX", details: error.message });
@@ -763,7 +728,7 @@ router.post("/chat-insights", authenticateToken, async (req, res) => {
 
         // 1. Fetch User Context
         const userResult = await pool.query(
-            `SELECT professional_title, years_of_experience, technical_skills, career_insights 
+            `SELECT professional_title, years_of_experience, technical_skills
              FROM resume_info WHERE user_id = $1`,
             [req.user.id]
         );
@@ -774,34 +739,10 @@ router.post("/chat-insights", authenticateToken, async (req, res) => {
 
         const profile = userResult.rows[0];
 
-        // Fallback market data if database is empty
-        const fallbackTrendingRoles = [
-            { title: "AI/ML Engineer", demand_level: "Very High", why_trending: "Massive enterprise AI adoption" },
-            { title: "Full-Stack Developer", demand_level: "High", why_trending: "Digital transformation across industries" },
-            { title: "DevOps Engineer", demand_level: "High", why_trending: "Cloud migration and automation needs" },
-            { title: "Data Engineer", demand_level: "High", why_trending: "Big data infrastructure demand" },
-            { title: "Cloud Architect", demand_level: "Very High", why_trending: "Multi-cloud strategy adoption" }
-        ];
-
-        const fallbackIndustries = [
-            { industry: "Technology/SaaS", growth_rate: "25%", fit_for_profile: "High" },
-            { industry: "FinTech", growth_rate: "20%", fit_for_profile: "High" },
-            { industry: "HealthTech", growth_rate: "18%", fit_for_profile: "Medium" },
-            { industry: "E-commerce", growth_rate: "15%", fit_for_profile: "Medium" }
-        ];
-
-        // Prepare Context Object - use fallback if DB is empty
-        const trendingRoles = profile.career_insights?.career_dashboard?.trending_roles_2026;
-        const industries = profile.career_insights?.career_dashboard?.fast_growing_industries;
-
         const context = {
-            title: profile.professional_title || "Software Developer",
+            title: profile.professional_title,
             years_of_experience: profile.years_of_experience || 0,
-            skills: profile.technical_skills || [],
-            trending_roles: (trendingRoles && trendingRoles.length > 0) ? trendingRoles : fallbackTrendingRoles,
-            fast_growing_industries: (industries && industries.length > 0) ? industries : fallbackIndustries,
-            analysis_summary: profile.career_insights?.career_dashboard?.profile_summary || {},
-            data_source: (trendingRoles && trendingRoles.length > 0) ? "database" : "fallback_2025"
+            skills: profile.technical_skills || []
         };
 
         // 3. Get AI Response

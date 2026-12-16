@@ -35,7 +35,7 @@ export default function Home() {
             <span className="animate-in fade-in slide-in-from-bottom-4 duration-1000 delay-150 block">Effortlessly.</span>
           </h1>
 
-          <form className="animate-in fade-in slide-in-from-bottom-4 duration-1000 delay-300 mt-5 sm:mt-6 w-full max-w-xl">
+          <form action="/auth" className="animate-in fade-in slide-in-from-bottom-4 duration-1000 delay-300 mt-5 sm:mt-6 w-full max-w-xl">
             <div className="flex items-center gap-3 rounded-full bg-white/60 backdrop-blur-md ring-1 ring-gray-200 pl-5 pr-1.5 py-1.5 shadow-sm">
               <input
                 type="text"
@@ -64,7 +64,7 @@ export default function Home() {
               Try It Free
             </Link>
             <Link
-              href="/features"
+              href="#toolkit"
               className="text-gray-700 text-sm font-medium px-6 py-2.5 rounded-full ring-1 ring-gray-300 hover:bg-gray-100 transition-colors bg-white/50 backdrop-blur-sm"
             >
               Explore Features
@@ -84,7 +84,7 @@ export default function Home() {
       </div>
 
       {/* New Unified Feature Section using Hero10 */}
-      <div className="relative z-40 bg-background text-foreground flex flex-col w-full pb-32 pt-20">
+      <div id="toolkit" className="scroll-mt-4 relative z-40 bg-background text-foreground flex flex-col w-full pb-32 pt-20">
 
         <Hero10
           title="Everything you need for"

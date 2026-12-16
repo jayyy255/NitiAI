@@ -453,7 +453,7 @@ export default function ProfilePage() {
               <div className="flex-1 space-y-2">
                 <div className="flex flex-col md:flex-row md:items-center gap-4 justify-between">
                   <div>
-                    <h1 className="text-4xl md:text-5xl font-bold tracking-tight bg-clip-text text-transparent bg-linear-to-r from-white to-gray-400">
+                    <h1 className="text-4xl md:text-5xl font-bold tracking-tight text-[#171716]">
                       {resumeInfo?.extracted_name || user?.name || "Welcome, User"}
                     </h1>
                     <p className="text-xl text-muted-foreground flex items-center gap-2 mt-2">
@@ -469,7 +469,7 @@ export default function ProfilePage() {
                       type="file"
                       ref={fileInputRef}
                       onChange={handleResumeUpload}
-                      accept=".pdf,.doc,.docx,.txt"
+                      accept=".pdf,.docx,.txt"
                       className="hidden"
                     />
 
@@ -616,16 +616,17 @@ export default function ProfilePage() {
 
                       <div className="grid grid-cols-2 gap-4">
                         <div className="bg-background/50 p-4 rounded-2xl border border-border/50 text-center">
-                          <div className="text-3xl font-bold text-primary mb-1">{resumeInfo.completeness_score}%</div>
+                          <div className="text-3xl font-bold text-primary mb-1">{resumeInfo.completeness_score == null ? "–" : `${resumeInfo.completeness_score}%`}</div>
                           <div className="text-xs text-muted-foreground uppercase tracking-wider font-medium">Completeness</div>
-                          <Progress value={resumeInfo.completeness_score} className="h-1.5 mt-3" />
+                          <Progress value={resumeInfo.completeness_score ?? 0} className="h-1.5 mt-3" />
                         </div>
                         <div className="bg-background/50 p-4 rounded-2xl border border-border/50 text-center">
-                          <div className="text-3xl font-bold text-emerald-500 mb-1">{resumeInfo.ats_score}%</div>
+                          <div className="text-3xl font-bold text-[#1f6b3a] mb-1">{resumeInfo.ats_score == null ? "–" : `${resumeInfo.ats_score}%`}</div>
                           <div className="text-xs text-muted-foreground uppercase tracking-wider font-medium">ATS Score</div>
-                          <Progress value={resumeInfo.ats_score} className="h-1.5 mt-3 bg-emerald-950 [&>div]:bg-emerald-500" />
+                          <Progress value={resumeInfo.ats_score ?? 0} className="h-1.5 mt-3 bg-emerald-100 [&>div]:bg-emerald-600" />
                         </div>
                       </div>
+                      {(resumeInfo.ats_score == null || resumeInfo.completeness_score == null) && <p className="mt-4 text-sm text-muted-foreground">Your resume has not been scored yet.</p>}
                     </Card>
 
                     {/* Skills Card */}

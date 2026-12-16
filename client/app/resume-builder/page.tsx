@@ -234,11 +234,11 @@ export default function ResumeBuilderPage() {
                       <div className="hidden md:flex items-center gap-2 mr-4">
                         <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 border-emerald-500/20">
                           <TrendingUp className="w-3 h-3 mr-1" />
-                          ATS: {resumeInfo.ats_score || 'N/A'}%
+                          ATS: {resumeInfo.ats_score == null ? 'not scored' : `${resumeInfo.ats_score}%`}
                         </Badge>
                         <Badge variant="outline" className="bg-blue-500/10 text-blue-600 border-blue-500/20">
                           <CheckCircle className="w-3 h-3 mr-1" />
-                          Complete: {resumeInfo.completeness_score || 'N/A'}%
+                          Complete: {resumeInfo.completeness_score == null ? 'not scored' : `${resumeInfo.completeness_score}%`}
                         </Badge>
                       </div>
                     )}

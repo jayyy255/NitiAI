@@ -3,6 +3,11 @@ const router = express.Router();
 const pool = require("../config/dbConfig");
 const { authenticateToken } = require("../middleware/auth");
 
+// Every meeting has its own video room. The id is random, so the room name cannot be guessed.
+const MEETING_BASE_URL = (process.env.MEETING_BASE_URL || "https://meet.jit.si").replace(/\/+$/, "");
+// The day is sent as plain text: a date converted to a timestamp can shift to the day before.
+const withLink = ({ scheduled_day, ...m }) => ({ ...m, scheduled_date: scheduled_day, meeting_url: `${MEETING_BASE_URL}/NitiAI-${m.id}` });
+
 // POST /api/peer-meetings - Create a new peer meeting
 router.post("/", authenticateToken, async (req, res) => {
     try {
@@ -50,11 +55,10 @@ router.post("/", authenticateToken, async (req, res) => {
                 scheduled_time,
                 duration_minutes,
                 timezone,
-                meeting_url,
                 status
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'scheduled')
-            RETURNING *
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'scheduled')
+            RETURNING *, to_char(scheduled_date, 'YYYY-MM-DD') AS scheduled_day
         `;
 
         const values = [
@@ -70,15 +74,14 @@ router.post("/", authenticateToken, async (req, res) => {
             scheduled_date || null,
             scheduled_time || null,
             duration_minutes || 60,
-            timezone || 'UTC',
-            'https://peer2peer.hitanshu.tech'
+            timezone || 'UTC'
         ];
 
         const result = await pool.query(query, values);
 
         res.status(201).json({
             message: "Peer meeting created successfully",
-            meeting: result.rows[0]
+            meeting: withLink(result.rows[0])
         });
 
     } catch (error) {
@@ -93,14 +96,14 @@ router.get("/", authenticateToken, async (req, res) => {
         const user_id = req.user.id;
 
         const query = `
-            SELECT * FROM peer_meetings
+            SELECT *, to_char(scheduled_date, 'YYYY-MM-DD') AS scheduled_day FROM peer_meetings
             WHERE user_id = $1
-            ORDER BY scheduled_date DESC, scheduled_time DESC
+            ORDER BY scheduled_date DESC NULLS LAST, scheduled_time DESC
         `;
 
         const result = await pool.query(query, [user_id]);
 
-        res.json({ meetings: result.rows });
+        res.json({ meetings: result.rows.map(withLink) });
     } catch (error) {
         console.error("Error fetching peer meetings:", error);
         res.status(500).json({ error: "Failed to fetch peer meetings" });

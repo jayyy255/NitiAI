@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import Counter
 
 from . import llm, memory
@@ -11,9 +12,21 @@ from .explain import explain
 from .models import Profile
 from .profiles import load_profile
 from .retrieval import PostgresBackend, search
-from .scoring import score_job
+from .scoring import score_job, title_matches
 
 log = logging.getLogger("agent")
+
+_SAVE = re.compile(r"\b(save|track|bookmark|shortlist|add\b.*\b(tracker|list))\b", re.I)
+_NO_SAVE = re.compile(r"\b(don'?t|do not|never|without)\s+(\w+\s+){0,2}(save|saving|track|tracking|bookmark)", re.I)
+_YES = re.compile(r"^\s*(yes|yeah|yep|sure|ok(ay)?|please do|go ahead|do it)\b", re.I)
+
+
+def asked_to_save(message: str, last_reply: str = "") -> bool:
+    """The model sometimes saves jobs on its own, so the user's own words decide."""
+    if _NO_SAVE.search(message):
+        return False
+    return bool(_SAVE.search(message) or (_YES.search(message) and _SAVE.search(last_reply)))
+
 MAX_STEPS = 5
 
 TOOLS = [
@@ -52,6 +65,7 @@ class Agent:
         self.backend = PostgresBackend()
         self._profile: Profile | None = None
         self.trace: list[dict] = []
+        self.may_save = False
 
     @property
     def profile(self) -> Profile:
@@ -87,8 +101,11 @@ class Agent:
             m = score_job(self.profile, job, 0.5)
             return {"job": job.title, "matched": m.matched_skills, "missing": m.missing_skills}
         role = target_role or self.profile.title or "software engineer"
-        ids = [d for d, _ in self.backend.bm25(role, 60, None, False)]
-        jobs = self.backend.get_jobs(ids)
+        ids = [d for d, _ in self.backend.bm25(role, 200, None, False)]
+        # Text search also returns other roles that mention the same words; count this role only.
+        jobs = {d: j for d, j in self.backend.get_jobs(ids).items() if title_matches(role, j.title)}
+        if not jobs:
+            return {"target_role": role, "postings_analysed": 0, "note": "No stored postings for this role. Say so instead of guessing."}
         cnt = Counter(s for j in jobs.values() for s in j.skills)
         n = max(1, len(jobs))
         missing = [{"skill": s, "share_of_postings": round(c / n, 2)} for s, c in cnt.most_common(40) if s.lower() not in have][:10]
@@ -104,6 +121,8 @@ class Agent:
         return explain(self.profile, job, m).model_dump()
 
     def save_job(self, job_id: str, notes: str | None = None):
+        if not self.may_save:
+            return {"error": "The user did not ask to save a job. Offer to save it and wait for a yes."}
         job = self._job(job_id)
         with conn() as c:
             c.execute("""INSERT INTO job_applications (user_id, job_id, job_title, company, location, job_url, status, notes)
@@ -133,6 +152,8 @@ class Agent:
     def chat(self, message: str) -> dict:
         facts = "\n".join(f"- {m['kind']}/{m['key']}: {m['value']}" for m in memory.recall(self.user_id)) or "- none yet"
         history = memory.recent_messages(self.user_id)
+        last_reply = next((h["content"] for h in reversed(history) if h["role"] == "assistant"), "")
+        self.may_save = asked_to_save(message, last_reply)
         contents = [{"role": "model" if h["role"] == "assistant" else "user", "parts": [{"text": h["content"]}]} for h in history]
         contents.append({"role": "user", "parts": [{"text": message}]})
         reply = ""

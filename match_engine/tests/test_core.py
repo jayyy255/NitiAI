@@ -1,12 +1,13 @@
 import numpy as np
 import pytest
 
+from app.agent import asked_to_save
 from app.explain import template_explanation, verify_evidence
 from app.ingest.pipeline import dedup_key, dedupe_batch, normalise
 from app.ltr import auc, train_from_rows
 from app.models import Evidence, Job, Profile, RawJob
 from app.retrieval import MemoryBackend, rrf, search
-from app.scoring import DEFAULT_WEIGHTS, score_job
+from app.scoring import DEFAULT_WEIGHTS, score_job, title_matches
 from app.skills import canonicalize, extract_skills, parse_min_years
 
 
@@ -143,3 +144,27 @@ def test_seed_generator_is_deterministic_and_varied():
     assert len(a) == 200 and len({j.company for j in a}) > 50
     assert len({(j.company, j.title, j.location) for j in a}) == 200
     assert all(j.source == "seed" and "Must have:" in j.description for j in a)
+
+
+def test_remote_only_users_see_remote_jobs_first():
+    jobs = [_job(id=str(i), title="Backend Engineer", location="Pune", remote=False) for i in range(4)]
+    jobs.append(_job(id="r", title="Backend Engineer", location="Remote", remote=True))
+    for j in jobs:
+        j.description = j.description or "Node.js and PostgreSQL"
+    out = search(MemoryBackend(jobs), Profile(work_mode="remote", skills=["Node.js"], preferred_roles=["Backend Engineer"]), k=5)
+    assert out[0].job.id == "r"
+
+
+def test_title_matches_only_the_same_role():
+    assert title_matches("Data Engineer", "Senior Data Engineer")
+    assert not title_matches("Data Engineer", "Data Analyst")
+    assert title_matches("Backend Developer", "Backend Engineer (Node)")
+    assert not title_matches("Backend Developer", "Frontend Developer")
+
+
+def test_agent_saves_only_when_asked():
+    assert asked_to_save("save the first one to my tracker")
+    assert asked_to_save("yes please", "Do you want me to save this job?")
+    assert not asked_to_save("show me backend jobs")
+    assert not asked_to_save("yes", "Shall I compare them?")
+    assert not asked_to_save("don't save anything, just compare")

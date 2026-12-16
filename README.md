@@ -147,6 +147,8 @@ cd server && npm test                              # JS fallback scorer, grader,
 ```
 
 ### Fixes to existing features
+The full list, with the error each task fixes, is in [FIXES.md](FIXES.md).
+
 - `/api/peer-meetings` and `/api/voice-resume` routes existed but were never mounted (client calls 404'd) — now mounted.
 - Language switcher called `PUT /api/users/profile`, which did not exist; added it and `native_language` saving.
 - Roadmap generation used the retired `gemini-pro` model; now `gemini-flash-latest`, an alias that tracks the current Flash model (override with `GEMINI_MODEL`).

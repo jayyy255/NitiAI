@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { TrendingUp, Target, Clock, Zap, Play, Sparkles } from "lucide-react"
 import { moveTask } from "@/lib/plannerApi"
 import { useState } from "react"
+import { toast } from "sonner"
 
 interface Task {
     id: string
@@ -20,9 +21,10 @@ interface Props {
     progress: any
     tasks: Task[]
     onUpdate: () => void
+    onNewRoadmap: () => void
 }
 
-export function ProgressDashboard({ progress, tasks, onUpdate }: Props) {
+export function ProgressDashboard({ progress, tasks, onUpdate, onNewRoadmap }: Props) {
     const [loading, setLoading] = useState(false)
 
     if (!progress) {
@@ -48,7 +50,7 @@ export function ProgressDashboard({ progress, tasks, onUpdate }: Props) {
             await moveTask(taskId, 'in-progress')
             onUpdate()
         } catch (error: any) {
-            alert(error.message || "Failed to start task")
+            toast.error(error.message || "Failed to start task")
         } finally {
             setLoading(false)
         }
@@ -188,7 +190,7 @@ export function ProgressDashboard({ progress, tasks, onUpdate }: Props) {
                     <p className="text-muted-foreground mb-4">
                         You've completed your entire roadmap! Time to celebrate and plan your next journey.
                     </p>
-                    <Button size="lg" className="gap-2">
+                    <Button size="lg" className="gap-2" onClick={onNewRoadmap}>
                         <Sparkles className="w-5 h-5" />
                         Generate New Roadmap
                     </Button>

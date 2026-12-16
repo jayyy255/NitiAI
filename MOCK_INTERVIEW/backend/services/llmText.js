@@ -27,10 +27,13 @@ async function gemini(system, messages, json) {
 
 const providers = () => [process.env.SARVAM_API_KEY && sarvam, process.env.GEMINI_API_KEY && gemini].filter(Boolean);
 
-/** messages: [{ role: "user" | "assistant", content }]. Throws if every provider fails. */
-async function completeText({ system, messages, json = false, accept = (t) => t }) {
+/**
+ * messages: [{ role: "user" | "assistant", content }]. Throws if every provider fails.
+ * fast: ask the quicker provider first, for conversations where someone is waiting for the next line.
+ */
+async function completeText({ system, messages, json = false, fast = false, accept = (t) => t }) {
     let last = new Error("No AI provider is configured");
-    for (const ask of providers()) {
+    for (const ask of fast ? providers().reverse() : providers()) {
         try {
             const text = String((await ask(system, messages, json)) || "").trim();
             const ok = text && accept(text);

@@ -396,6 +396,7 @@ export async function matchAnalysis(jobDescription: string): Promise<ApiResponse
 export interface DashboardData {
     user_id: string;
     user_name: string;
+    insights_pending?: boolean;
     profile_overview: {
         completeness_percentage: number;
         completeness_breakdown: {
@@ -412,51 +413,13 @@ export interface DashboardData {
         resume_score: number | null;
     };
     career_dashboard: {
-        profile_summary?: {
-            current_level: string;
-            primary_domain: string;
-            profile_strength_score: number;
-            profile_completeness: number;
-        };
-        recommended_career_paths?: Array<{
-            title: string;
-            match_score: number;
-            reasoning: string;
-            skill_gaps: string[];
-            estimated_transition_time: string;
-            salary_range: string;
-            growth_outlook: string;
-        }>;
-        trending_roles_2026?: Array<{
-            title: string;
-            demand_level: string;
-            why_trending: string;
-            relevance_to_profile: string;
-        }>;
-        fast_growing_industries?: Array<{
-            industry: string;
-            growth_rate: string;
-            key_roles: string[];
-            skills_needed: string[];
-            fit_for_profile: string;
-        }>;
-        skill_development_priorities?: Array<{
-            skill: string;
-            priority: string;
-            reason: string;
-            learning_resources: string[];
-            estimated_time: string;
-        }>;
         career_trajectory?: {
             short_term_goal: string;
             medium_term_goal: string;
-            long_term_vision: string;
         };
         action_items?: string[];
-        skill_heatmap?: Array<{ category: string; value: number }>;
         generated_at?: string;
-        data_sources?: string[];
-    };
+    } | null;
     quick_stats: {
         total_skills: number;
         technical_skills_count: number;
@@ -472,6 +435,19 @@ export interface CareerRecommendation {
     title: string;
     reason: string;
     match_score: number;
+    matched_skills?: string[];
+    missing_skills?: string[];
+    market_demand?: { postings_30d: number; share: number; median_salary: number | null } | null;
+}
+
+/** Counted from the job postings stored by the match engine. */
+export interface MarketTrends {
+    window_days: number;
+    total_postings: number;
+    roles: { role: string; postings: number; share: number; remote_share: number; median_salary: number | null; salary_samples: number }[];
+    top_skills: { skill: string; postings: number; share: number }[];
+    rising_skills: { skill: string; recent: number; prior: number; growth_pct: number }[];
+    top_locations: { city: string; n: number }[];
 }
 
 export interface Skill {
@@ -535,18 +511,26 @@ export interface VoiceSessionResponse {
     sessionId: string;
     aiResponse: string;
     aiResponseAudio: string | null;
-    languages: Record<string, string>;
+    totalSteps: number;
 }
 
-export interface VoiceProcessResponse {
-    success: boolean;
+export interface VoiceResume {
+    name?: string; email?: string; phone?: string; location?: string; title?: string; summary?: string;
+    education?: { degree: string; institution: string; field_of_study: string; graduation_year: string }[];
+    experience?: { title: string; company: string; start_date: string; end_date: string; description: string }[];
+    technical_skills?: string[]; soft_skills?: string[];
+    projects?: { name: string; description: string; technologies: string[]; url: string }[];
+    certifications?: string[];
+}
+
+export interface VoiceTurn {
     originalTranscript: string;
-    englishTranscript: string;
-    detectedLanguage: string;
-    extractedData: Record<string, unknown>;
+    resume: VoiceResume;
     aiResponse: string;
     aiResponseAudio: string | null;
-    error?: string;
+    stepIndex: number;
+    followedUp: boolean;
+    done: boolean;
 }
 
 export async function startVoiceSession(
@@ -559,46 +543,41 @@ export async function startVoiceSession(
     });
 }
 
-export async function processVoiceAudio(
-    audioBlob: Blob,
-    language: string,
-    currentResumeData: Record<string, unknown>,
-    conversationHistory: { role: "user" | "ai"; content: string }[],
-    enableTTS: boolean = false
-): Promise<ApiResponse<VoiceProcessResponse>> {
+/** Send one answer, spoken or typed, and get the updated resume and the next question. */
+export async function sendVoiceAnswer(
+    answer: { audio: Blob } | { text: string },
+    state: { language: string; resume: VoiceResume; stepIndex: number; followedUp: boolean; lastQuestion: string; enableTTS: boolean }
+): Promise<ApiResponse<VoiceTurn>> {
+    const form = new FormData();
+    if ("audio" in answer) {
+        const type = answer.audio.type;
+        form.append("audio", answer.audio, `recording.${type.includes("webm") ? "webm" : type.includes("mp4") ? "m4a" : "wav"}`);
+    } else {
+        form.append("text", answer.text);
+    }
+    for (const [key, value] of Object.entries(state)) form.append(key, key === "resume" ? JSON.stringify(value) : String(value));
     try {
-        const token = localStorage.getItem("token");
-        const formData = new FormData();
-        
-        // Determine file extension from blob type
-        const ext = audioBlob.type.includes("webm") ? "webm" : audioBlob.type.includes("mp4") ? "m4a" : "wav";
-        formData.append("audio", audioBlob, `recording.${ext}`);
-        formData.append("language", language);
-        formData.append("currentResumeData", JSON.stringify(currentResumeData));
-        formData.append("conversationHistory", JSON.stringify(conversationHistory));
-        formData.append("enableTTS", enableTTS.toString());
+        // No Content-Type: the browser adds it together with the form boundary.
+        const response = await fetch(`${API_BASE_URL}/api/voice-resume/process-audio`, { method: "POST", headers: authHeaders(), body: form, credentials: "include" });
+        const data = await response.json().catch(() => ({}));
+        return response.ok ? { data } : { error: data.error || "Your answer could not be processed. Please try again." };
+    } catch {
+        return { error: "The server could not be reached. Check your connection and try again." };
+    }
+}
 
-        const headers: Record<string, string> = {};
-        if (token) {
-            headers["Authorization"] = `Bearer ${token}`;
-        }
-        // Don't set Content-Type — browser will set it with boundary for FormData
-
-        const response = await fetch(`${API_BASE_URL}/api/voice-resume/process-audio`, {
-            method: "POST",
-            headers,
-            body: formData,
-            credentials: "include",
+/** `exists` means the user already has a resume; ask before sending `replace`. */
+export async function saveVoiceResume(resume: VoiceResume, replace: boolean): Promise<{ ok: boolean; exists?: boolean; error?: string }> {
+    try {
+        const response = await fetch(`${API_BASE_URL}/api/voice-resume/save`, {
+            method: "POST", credentials: "include",
+            headers: { "Content-Type": "application/json", ...authHeaders() },
+            body: JSON.stringify({ resume, replace }),
         });
-
-        const data = await response.json();
-        if (!response.ok) {
-            return { error: data.error || "Failed to process audio" };
-        }
-        return { data };
-    } catch (error) {
-        console.error("Voice process failed:", error);
-        return { error: "Network error during audio processing." };
+        const data = await response.json().catch(() => ({}));
+        return { ok: response.ok, exists: data.exists === true, error: response.ok ? undefined : data.error || "Could not save your resume." };
+    } catch {
+        return { ok: false, error: "The server could not be reached. Your resume is not saved yet." };
     }
 }
 
@@ -698,7 +677,7 @@ export async function forgetAgentMemory(kind: string, key: string): Promise<ApiR
     return apiRequest("/api/agent/memory", { method: "DELETE", body: JSON.stringify({ kind, key }) });
 }
 
-export async function getMarketTrends(days = 30): Promise<ApiResponse<unknown>> {
+export async function getMarketTrends(days = 30): Promise<ApiResponse<MarketTrends>> {
     return apiRequest(`/api/market/trends?days=${days}`);
 }
 

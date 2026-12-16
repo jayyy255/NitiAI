@@ -3,14 +3,17 @@
 import { useState, useEffect, useRef, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { motion, AnimatePresence } from "motion/react"
-import { Mic, MicOff, PhoneOff, Volume2, VolumeX, Globe, Loader2, AlertCircle, ArrowRight, User, Bot, RotateCcw, FileText } from "lucide-react"
+import { Mic, MicOff, PhoneOff, Volume2, VolumeX, Globe, Loader2, AlertCircle, ArrowRight, User, Bot, RotateCcw, FileText, Play, Save, Send } from "lucide-react"
 import { DynamicNavbar } from "@/components/dynamic-navbar"
 import { useVoiceRecorder } from "@/hooks/useVoiceRecorder"
 import {
   startVoiceSession,
-  processVoiceAudio,
-  type VoiceProcessResponse,
+  sendVoiceAnswer,
+  saveVoiceResume,
+  period,
+  type VoiceResume,
 } from "@/lib/api"
+import { ProtectedRoute } from "@/components/protected-route"
 
 const SUPPORTED_LANGUAGES: Record<string, string> = {
   "en-IN": "English",
@@ -26,14 +29,9 @@ const SUPPORTED_LANGUAGES: Record<string, string> = {
   "od-IN": "ଓଡ଼ିଆ",
 }
 
-interface ResumeData {
-  name?: string; email?: string; phone?: string; location?: string
-  title?: string; summary?: string
-  education?: Array<Record<string, string>>
-  experience?: Array<Record<string, string>>
-  technical_skills?: string[]; soft_skills?: string[]
-  projects?: Array<Record<string, unknown>>; certifications?: Array<Record<string, string>>
-}
+const STEP_NAMES = ["About you", "Education", "Experience", "Skills", "Projects"]
+const START = { stepIndex: 0, followedUp: false, done: false }
+const hasContent = (r: VoiceResume) => Object.values(r).some((v) => v && v.length > 0)
 
 interface ChatMessage {
   id: string
@@ -41,15 +39,14 @@ interface ChatMessage {
   content: string
 }
 
-export default function VoiceResumePage() {
+function VoiceResume() {
   const router = useRouter()
   const recorder = useVoiceRecorder()
   const chatEndRef = useRef<HTMLDivElement>(null)
   
-  const [sessionId, setSessionId] = useState<string | null>(null)
   const [language, setLanguage] = useState("en-IN")
   const [enableTTS, setEnableTTS] = useState(true)
-  const [resumeData, setResumeData] = useState<ResumeData>({})
+  const [resumeData, setResumeData] = useState<VoiceResume>({})
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([])
   
   const [phase, setPhase] = useState<"welcome" | "interview">("welcome")
@@ -59,6 +56,14 @@ export default function VoiceResumePage() {
   const [callActive, setCallActive] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
   const [callDuration, setCallDuration] = useState(0)
+  const [progress, setProgress] = useState(START)
+  const [totalSteps, setTotalSteps] = useState(STEP_NAMES.length)
+  const [draft, setDraft] = useState("")
+  const [isStarting, setIsStarting] = useState(false)
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "confirm">("idle")
+  const typing = draft.trim() !== ""
+  // Answers that arrive after "Start over" belong to the old conversation and are ignored.
+  const sessionRef = useRef(0)
   
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
@@ -72,15 +77,16 @@ export default function VoiceResumePage() {
     return () => window.clearInterval(timer)
   }, [callActive])
 
-  const beginListening = useCallback(async () => {
-    if (callActive && !isMuted && !isProcessing && !isPlayingAudio && !recorder.isRecording && !recorder.audioBlob) {
-      await recorder.startRecording()
-    }
-  }, [callActive, isMuted, isProcessing, isPlayingAudio, recorder])
+  const mayListen = phase === "interview" && callActive && !isMuted && !isProcessing && !isPlayingAudio && !typing && saveState === "idle"
+  const { isRecording, audioBlob, error: micError, startRecording, cancelRecording } = recorder
 
   useEffect(() => {
-    if (phase === "interview") beginListening()
-  }, [phase, callActive, isMuted, isProcessing, isPlayingAudio, recorder.audioBlob, beginListening])
+    // A blocked microphone stays blocked until the person turns it on again, so do not keep asking.
+    if (mayListen && !isRecording && !audioBlob && !micError) void startRecording()
+    if (!mayListen && isRecording) cancelRecording()
+  }, [mayListen, isRecording, audioBlob, micError, startRecording, cancelRecording])
+
+  useEffect(() => () => { audioRef.current?.pause() }, [])
 
   const playBase64Audio = useCallback((base64: string) => {
     try {
@@ -92,99 +98,111 @@ export default function VoiceResumePage() {
       setIsPlayingAudio(true)
       audio.onended = () => setIsPlayingAudio(false)
       audio.onerror = () => setIsPlayingAudio(false)
-      audio.play()
+      audio.play().catch(() => setIsPlayingAudio(false))
     } catch { setIsPlayingAudio(false) }
   }, [])
 
   const handleStartSession = useCallback(async () => {
     setError(null)
+    setIsStarting(true)
     const result = await startVoiceSession(language, enableTTS)
-    if (result.data) {
-      setSessionId(result.data.sessionId)
-      
-      const firstMsg: ChatMessage = {
-        id: Date.now().toString(),
-        role: "ai",
-        content: result.data.aiResponse
-      }
-      if (enableTTS && result.data.aiResponseAudio) {
-        playBase64Audio(result.data.aiResponseAudio)
-      }
-      setChatHistory([firstMsg])
-      // Set the phase after starting TTS so the auto-listener cannot begin while the recruiter is speaking.
-      setPhase("interview")
-      setCallActive(true)
-      setIsMuted(false)
-      setCallDuration(0)
-    } else {
+    setIsStarting(false)
+    if (!result.data) {
       setError(result.error || "Failed to start session")
-    }
-  }, [language, enableTTS, playBase64Audio])
-
-  const toggleMute = useCallback(() => {
-    if (isMuted) {
-      setIsMuted(false)
       return
     }
-    setIsMuted(true)
-    if (recorder.isRecording) recorder.cancelRecording()
-  }, [isMuted, recorder])
+    if (enableTTS && result.data.aiResponseAudio) playBase64Audio(result.data.aiResponseAudio)
+    setChatHistory([{ id: crypto.randomUUID(), role: "ai", content: result.data.aiResponse }])
+    setTotalSteps(result.data.totalSteps)
+    setProgress(START)
+    setPhase("interview")
+    setCallActive(true)
+    setIsMuted(false)
+    setCallDuration(0)
+  }, [language, enableTTS, playBase64Audio])
 
-  const endCall = useCallback(() => {
-    setCallActive(false)
-    setIsMuted(true)
-    if (recorder.isRecording) recorder.cancelRecording()
-    if (audioRef.current) audioRef.current.pause()
+  const toggleMute = () => {
+    if (micError) { recorder.resetRecording(); setIsMuted(false); return } // try the microphone again
+    setIsMuted((muted) => !muted)
+  }
+
+  const stopSpeaking = () => {
+    audioRef.current?.pause()
     setIsPlayingAudio(false)
-    setSessionId(null)
-    setPhase("welcome")
-  }, [recorder])
+  }
 
-  const handleProcessAudio = useCallback(async () => {
-    if (!recorder.audioBlob) return
+  // Pausing keeps everything collected so far.
+  const toggleCall = () => {
+    stopSpeaking()
+    if (!callActive) setIsMuted(false)
+    setCallActive(!callActive)
+  }
+
+  const startOver = () => {
+    if (hasContent(resumeData) && !window.confirm("Start over? What you have told the recruiter so far will be deleted.")) return
+    sessionRef.current++
+    stopSpeaking()
+    cancelRecording()
+    recorder.resetRecording()
+    setCallActive(false)
+    setResumeData({})
+    setChatHistory([])
+    setProgress(START)
+    setDraft("")
+    setError(null)
+    setIsProcessing(false)
+    setSaveState("idle")
+    setPhase("welcome")
+  }
+
+  const submitAnswer = useCallback(async (answer: { audio: Blob } | { text: string }) => {
+    const session = sessionRef.current
     setIsProcessing(true)
     setError(null)
-
-    // The service only needs recent turns; sending the full transcript makes every turn slower as a call continues.
-    const payloadHistory = chatHistory.slice(-6).map(msg => ({ role: msg.role, content: msg.content }))
-
-    const result = await processVoiceAudio(
-      recorder.audioBlob,
+    const result = await sendVoiceAnswer(answer, {
       language,
-      resumeData,
-      payloadHistory,
-      enableTTS
-    )
-
-    if (result.data && result.data.success) {
-      const data = result.data as VoiceProcessResponse
-      
-      setChatHistory(prev => [
+      enableTTS,
+      resume: resumeData,
+      stepIndex: progress.stepIndex,
+      followedUp: progress.followedUp || progress.done, // corrections at the end need no follow-up question
+      lastQuestion: chatHistory.findLast((m) => m.role === "ai")?.content || "",
+    })
+    if (session !== sessionRef.current) return
+    const turn = result.data
+    if (turn) {
+      setChatHistory((prev) => [
         ...prev,
-        { id: Date.now().toString() + "-user", role: "user", content: data.originalTranscript },
-        { id: Date.now().toString() + "-ai", role: "ai", content: data.aiResponse }
+        { id: crypto.randomUUID(), role: "user", content: turn.originalTranscript },
+        { id: crypto.randomUUID(), role: "ai", content: turn.aiResponse },
       ])
-      
-      if (data.extractedData && Object.keys(data.extractedData).length > 0) {
-        setResumeData(prev => ({ ...prev, ...data.extractedData }))
-      }
-      
-      if (enableTTS && data.aiResponseAudio) {
-        playBase64Audio(data.aiResponseAudio)
-      }
+      setResumeData(turn.resume)
+      setProgress({ stepIndex: turn.stepIndex, followedUp: turn.followedUp, done: turn.done })
+      if ("text" in answer) setDraft("")
+      if (enableTTS && turn.aiResponseAudio) playBase64Audio(turn.aiResponseAudio)
     } else {
-      setError(result.error || "Failed to process audio")
+      setError(result.error || "Your answer could not be processed. Please try again.")
     }
-    
-    recorder.resetRecording()
+    if ("audio" in answer) recorder.resetRecording()
     setIsProcessing(false)
-  }, [recorder, language, resumeData, chatHistory, enableTTS, playBase64Audio])
+  }, [language, enableTTS, resumeData, progress, chatHistory, playBase64Audio, recorder])
 
   useEffect(() => {
-    if (!recorder.isRecording && recorder.audioBlob && phase === "interview" && !isProcessing) {
-      handleProcessAudio()
-    }
-  }, [recorder.isRecording, recorder.audioBlob, phase, isProcessing, handleProcessAudio])
+    if (!isRecording && audioBlob && phase === "interview" && !isProcessing) void submitAnswer({ audio: audioBlob })
+  }, [isRecording, audioBlob, phase, isProcessing, submitAnswer])
+
+  const save = async (replace: boolean) => {
+    setSaveState("saving")
+    setError(null)
+    stopSpeaking()
+    const result = await saveVoiceResume(resumeData, replace)
+    if (result.ok) { router.push("/resume-builder"); return }
+    if (!result.exists) setError(result.error || "Could not save your resume.")
+    setSaveState(result.exists ? "confirm" : "idle")
+  }
+
+  const status = isProcessing ? "Preparing your next question" : !callActive ? "Paused" : micError ? "Microphone is off" : typing ? "Waiting for your text"
+    : isMuted ? "You’re muted" : isPlayingAudio ? "Speaking" : isRecording ? "Listening" : "Connecting"
+  const micOff = isMuted || !callActive || !!micError
 
   return (
     <div className="dashboard-theme voice-resume h-screen bg-[#fcf9f5] text-gray-900 overflow-hidden flex flex-col font-sans selection:bg-[#ef4a18] selection:text-white">
@@ -240,10 +258,10 @@ export default function VoiceResumePage() {
 
                 {/* Start button */}
                 <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-                  onClick={handleStartSession}
-                  className="inline-flex items-center gap-3 px-10 py-5 rounded-full bg-[#ef4a18] text-white font-medium text-lg hover:bg-[#d93d10] transition-colors shadow-xl shadow-[#ef4a18]/20">
-                  Begin Interview
-                  <ArrowRight className="w-5 h-5" />
+                  onClick={handleStartSession} disabled={isStarting}
+                  className="disabled:opacity-60 inline-flex items-center gap-3 px-10 py-5 rounded-full bg-[#ef4a18] text-white font-medium text-lg hover:bg-[#d93d10] transition-colors shadow-xl shadow-[#ef4a18]/20">
+                  {isStarting ? "Starting…" : "Begin Interview"}
+                  {isStarting ? <Loader2 className="w-5 h-5 animate-spin" /> : <ArrowRight className="w-5 h-5" />}
                 </motion.button>
 
                 {error && (
@@ -271,10 +289,10 @@ export default function VoiceResumePage() {
                     </div>
                     <div>
                       <h3 className="font-semibold text-gray-900">AI Recruiter</h3>
-                      <p className="text-xs text-gray-500 font-medium tracking-wide">LISTENING & STRUCTURING</p>
+                      <p className="text-xs text-gray-600 font-medium">{progress.done ? "All topics covered" : `Topic ${progress.stepIndex + 1} of ${totalSteps}: ${STEP_NAMES[progress.stepIndex] ?? ""}`}</p>
                     </div>
                   </div>
-                  <button onClick={() => { setPhase("welcome"); setResumeData({}); setChatHistory([]) }} className="p-2.5 text-gray-400 hover:text-gray-900 transition-colors rounded-lg hover:bg-gray-100" title="Start Over">
+                  <button onClick={startOver} aria-label="Start over" className="p-2.5 text-gray-500 hover:text-gray-900 transition-colors rounded-lg hover:bg-gray-100" title="Start Over">
                     <RotateCcw className="w-5 h-5" />
                   </button>
                 </div>
@@ -309,29 +327,61 @@ export default function VoiceResumePage() {
                 </div>
 
                 {/* Voice Controls Area */}
-                <div className="p-8 bg-white border-t border-gray-100 flex flex-col items-center gap-6">
+                <div className="p-4 sm:p-6 bg-white border-t border-gray-100 flex flex-col items-center gap-4">
                   
                   {/* Waveform visualization */}
-                  <div className="flex items-center justify-center gap-1.5 h-12">
+                  <div className="hidden sm:flex items-center justify-center gap-1.5 h-10">
                     {Array.from({ length: 32 }).map((_, i) => (
                       <motion.div key={i}
-                        animate={{ height: recorder.isRecording ? `${Math.max(4, recorder.audioLevel * 48 * (0.5 + Math.random() * 0.5))}px` : 4 }}
+                        animate={{ height: recorder.isRecording ? `${Math.max(4, recorder.audioLevel * 40 * (0.5 + Math.random() * 0.5))}px` : 4 }}
                         transition={{ duration: 0.1 }}
                         className={`w-1 rounded-full ${recorder.isRecording ? "bg-red-500" : "bg-gray-200"}`}
                       />
                     ))}
                   </div>
 
-                  {/* Persistent call controls — speech resumes automatically between turns. */}
                   <div className="w-full rounded-2xl border border-[#eadfd7] bg-[#fffaf7] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3"><span className={`grid size-10 place-items-center rounded-full ${isMuted ? "bg-[#f3ece7] text-[#8a837b]" : "bg-[#fff0eb] text-[#ef4a18]"}`}>{isProcessing ? <Loader2 className="size-4 animate-spin" /> : isMuted ? <MicOff className="size-4" /> : <Mic className="size-4" />}</span><div><p className="text-sm font-semibold text-[#252321]">Niti AI recruiter</p><p className="text-xs text-[#7c756e]">{isProcessing ? "Preparing your next question" : isMuted ? "You’re muted" : recorder.isRecording ? "Listening" : isPlayingAudio ? "Speaking" : "Connecting"} · {Math.floor(callDuration / 60)}:{String(callDuration % 60).padStart(2, "0")}</p></div></div>
-                      <span className={`size-2 rounded-full ${isMuted ? "bg-[#b8b1a9]" : "bg-[#ef4a18] animate-pulse"}`} />
+                    <div className="flex items-center gap-3">
+                      <span className={`grid size-10 shrink-0 place-items-center rounded-full ${micOff ? "bg-[#f3ece7] text-[#6f6861]" : "bg-[#fff0eb] text-[#ef4a18]"}`}>
+                        {isProcessing ? <Loader2 className="size-4 animate-spin" /> : micOff ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[#252321]">Niti AI recruiter</p>
+                        <p className="text-xs text-[#6f6861]" aria-live="polite">{status} · {Math.floor(callDuration / 60)}:{String(callDuration % 60).padStart(2, "0")}</p>
+                      </div>
+                      <button onClick={toggleMute} disabled={isProcessing || !callActive} aria-label={isMuted || micError ? "Turn microphone on" : "Mute"}
+                        className={`grid size-11 shrink-0 place-items-center rounded-full transition disabled:opacity-50 ${isMuted || micError ? "bg-[#ef4a18] text-white" : "border border-[#e6ded7] bg-white text-[#252321]"}`}>
+                        {isMuted || micError ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+                      </button>
+                      <button onClick={toggleCall} aria-label={callActive ? "Pause the interview" : "Continue the interview"}
+                        className="grid size-11 shrink-0 place-items-center rounded-full bg-[#252321] text-white transition hover:bg-[#ef4a18]">
+                        {callActive ? <PhoneOff className="size-4" /> : <Play className="size-4" />}
+                      </button>
                     </div>
-                    <div className="mt-4 flex items-center justify-center gap-2"><button onClick={toggleMute} disabled={isProcessing} className={`grid size-11 place-items-center rounded-full transition ${isMuted ? "bg-[#ef4a18] text-white" : "bg-white text-[#252321] border border-[#e6ded7]"}`} aria-label={isMuted ? "Unmute" : "Mute"}>{isMuted ? <MicOff className="size-4" /> : <Mic className="size-4" />}</button><span className="px-2 text-xs text-[#8a837b]">{recorder.isRecording ? "Speak naturally — I’ll detect when you finish" : "Listening will resume automatically"}</span><button onClick={endCall} className="grid size-11 place-items-center rounded-full bg-[#252321] text-white transition hover:bg-[#ef4a18]" aria-label="End call"><PhoneOff className="size-4" /></button></div>
+                    <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (typing && !isProcessing) void submitAnswer({ text: draft.trim() }) }}>
+                      <input value={draft} onChange={(e) => { stopSpeaking(); setDraft(e.target.value) }} disabled={isProcessing} maxLength={4000} aria-label="Type your answer"
+                        placeholder="Or type your answer" className="min-w-0 flex-1 rounded-lg border border-[#e6ded7] bg-white px-3 py-2.5 text-sm text-[#252321] outline-none placeholder:text-[#8a837b] focus:border-[#ef4a18] disabled:opacity-60" />
+                      <button type="submit" disabled={!typing || isProcessing} aria-label="Send answer" className="grid w-11 shrink-0 place-items-center rounded-lg bg-[#252321] text-white disabled:opacity-40"><Send className="size-4" /></button>
+                    </form>
                   </div>
-                  
-                  {error && <div className="text-red-600 text-xs font-medium flex items-center gap-1.5 bg-red-50 px-4 py-2 rounded-lg border border-red-100"><AlertCircle className="w-4 h-4" /> {error}</div>}
+
+                  {saveState === "confirm" ? (
+                    <div className="w-full rounded-xl border border-[#eadfd7] p-4 text-sm text-[#252321]" role="alertdialog" aria-label="Replace your resume">
+                      <p>You already have a saved resume. Replace it with this one? The old one cannot be restored.</p>
+                      <div className="mt-3 flex gap-2">
+                        <button onClick={() => save(true)} className="rounded-lg bg-[#c93a0e] px-4 py-2 font-medium text-white">Replace it</button>
+                        <button onClick={() => setSaveState("idle")} className="rounded-lg border border-[#e6ded7] px-4 py-2 font-medium">Keep the old one</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button onClick={() => save(false)} disabled={!hasContent(resumeData) || isProcessing || saveState === "saving"}
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition disabled:opacity-50 ${progress.done ? "bg-[#c93a0e] text-white" : "border border-[#e6ded7] bg-white text-[#252321] hover:border-[#ef4a18]"}`}>
+                      {saveState === "saving" ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+                      {saveState === "saving" ? "Saving…" : "Save and open in Resume Builder"}
+                    </button>
+                  )}
+
+                  {(error || micError) && <div role="alert" className="text-red-700 text-xs font-medium flex items-center gap-1.5 bg-red-50 px-4 py-2 rounded-lg border border-red-100"><AlertCircle className="w-4 h-4 shrink-0" /> {error || `${micError} You can also type your answers.`}</div>}
                 </div>
               </motion.div>
 
@@ -341,14 +391,11 @@ export default function VoiceResumePage() {
                 
                 <div className="p-5 bg-gray-50/50 border-b border-gray-100 flex justify-between items-center">
                   <h3 className="font-semibold text-gray-900 flex items-center gap-2"><FileText className="w-5 h-5 text-gray-400" /> Document Preview</h3>
-                  <button onClick={() => router.push("/resume-builder")} className="text-xs font-semibold text-gray-900 hover:text-white bg-white hover:bg-gray-900 border border-gray-200 px-4 py-2 rounded-lg transition-colors flex items-center gap-1">
-                    Export / Edit <ArrowRight className="w-3 h-3" />
-                  </button>
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-12 bg-white text-gray-900 space-y-8 font-serif">
                   {/* Empty state watermark */}
-                  {Object.keys(resumeData).length === 0 && (
+                  {!hasContent(resumeData) && (
                     <div className="flex flex-col items-center justify-center h-full text-gray-300 font-sans">
                       <FileText className="w-16 h-16 mb-4 text-gray-200" />
                       <p className="text-lg font-medium text-gray-400">Your document is empty.</p>
@@ -356,12 +403,12 @@ export default function VoiceResumePage() {
                     </div>
                   )}
 
-                  {Object.keys(resumeData).length > 0 && (
+                  {hasContent(resumeData) && (
                     <>
                       {/* Name */}
                       <div className="border-b-2 border-gray-900 pb-6">
                         <h2 className="text-4xl font-bold text-gray-900 tracking-tight">{resumeData.name || "Your Name"}</h2>
-                        <p className="text-xl text-gray-600 font-medium mt-2">{resumeData.title || "Professional Title"}</p>
+                        {resumeData.title && <p className="text-xl text-gray-600 font-medium mt-2">{resumeData.title}</p>}
                         <div className="flex flex-wrap gap-4 mt-4 text-sm text-gray-500 font-sans font-medium">
                           {resumeData.email && <span>{resumeData.email}</span>}
                           {resumeData.phone && <span>• {resumeData.phone}</span>}
@@ -383,8 +430,8 @@ export default function VoiceResumePage() {
                             {resumeData.experience.map((exp, i) => (
                               <div key={i}>
                                 <div className="flex justify-between items-baseline mb-1">
-                                  <div className="text-lg font-bold text-gray-900">{exp.role} <span className="font-normal text-gray-500 italic">at {exp.company}</span></div>
-                                  {(exp.startDate || exp.endDate) && <div className="text-gray-500 text-sm font-sans font-medium whitespace-nowrap">{exp.startDate} — {exp.endDate}</div>}
+                                  <div className="text-lg font-bold text-gray-900">{exp.title}{exp.company && <span className="font-normal text-gray-600 italic"> {exp.title ? "at " : ""}{exp.company}</span>}</div>
+                                  {period(exp) && <div className="text-gray-600 text-sm font-sans font-medium whitespace-nowrap">{period(exp)}</div>}
                                 </div>
                                 {exp.description && <p className="text-gray-700 mt-2 whitespace-pre-wrap leading-relaxed">{exp.description}</p>}
                               </div>
@@ -399,10 +446,10 @@ export default function VoiceResumePage() {
                           <div className="space-y-4">
                             {resumeData.education.map((edu, i) => (
                               <div key={i}>
-                                <div className="text-lg font-bold text-gray-900">{edu.degree}</div>
+                                <div className="text-lg font-bold text-gray-900">{[edu.degree, edu.field_of_study].filter(Boolean).join(", ")}</div>
                                 <div className="text-gray-700 flex justify-between items-baseline mt-1">
                                   <span>{edu.institution}</span>
-                                  {edu.endDate && <span className="text-gray-500 text-sm font-sans font-medium">{edu.endDate}</span>}
+                                  {edu.graduation_year && <span className="text-gray-600 text-sm font-sans font-medium">{edu.graduation_year}</span>}
                                 </div>
                               </div>
                             ))}
@@ -426,11 +473,19 @@ export default function VoiceResumePage() {
                           <div className="space-y-4">
                             {resumeData.projects.map((p, i) => (
                               <div key={i}>
-                                <span className="text-lg font-bold text-gray-900">{String(p.name || "")}</span>
-                                {p.description && <p className="text-gray-700 mt-1 leading-relaxed">{String(p.description)}</p>}
+                                <span className="text-lg font-bold text-gray-900">{p.name}</span>
+                                {p.description && <p className="text-gray-700 mt-1 leading-relaxed">{p.description}</p>}
+                                {p.technologies.length > 0 && <p className="text-gray-600 mt-1 text-sm font-sans">{p.technologies.join(", ")}</p>}
                               </div>
                             ))}
                           </div>
+                        </div>
+                      )}
+
+                      {resumeData.certifications && resumeData.certifications.length > 0 && (
+                        <div>
+                          <h3 className="text-sm font-bold text-gray-900 uppercase tracking-widest mb-4 font-sans">Certifications</h3>
+                          <ul className="list-disc pl-5 text-gray-700">{resumeData.certifications.map((c) => <li key={c}>{c}</li>)}</ul>
                         </div>
                       )}
                     </>
@@ -443,4 +498,8 @@ export default function VoiceResumePage() {
       </main>
     </div>
   )
+}
+
+export default function VoiceResumePage() {
+  return <ProtectedRoute><VoiceResume /></ProtectedRoute>
 }

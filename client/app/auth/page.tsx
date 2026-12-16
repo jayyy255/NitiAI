@@ -5,7 +5,6 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import AuthLayout from "@/components/ui/auth-layout"
 import { FieldBox, CheckboxLine, AuthButton } from "@/components/ui/auth-forms"
-import { SocialButton, GoogleIcon } from "@/components/ui/auth-icons"
 import { register, login } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { toaster } from "@/lib/toaster"
@@ -138,19 +137,11 @@ function SignUpForm({ onSwitchToLogin }: { onSwitchToLogin: () => void }) {
           Create an account
         </h1>
         <p className="mt-3 whitespace-nowrap text-lg leading-snug text-black/60 dark:text-white/55 sm:text-xl lg:text-2xl xl:text-3xl">
-          Brainstorm in chat, build in cowork
+          Resume, practice and jobs in one place
         </p>
       </div>
 
-      <div className="mt-12 grid gap-5">
-        <SocialButton icon={<GoogleIcon />} label="Sign up with Google" />
-      </div>
-
-      <div className="my-10 text-center text-xl font-medium text-black/60 dark:text-white/50">
-        or
-      </div>
-
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      <form className="mt-10 space-y-5" onSubmit={handleSubmit}>
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="flex flex-col gap-1">
             <FieldBox
@@ -296,15 +287,7 @@ function LoginForm({ onSwitchToSignUp }: { onSwitchToSignUp: () => void }) {
         </p>
       </div>
 
-      <div className="mt-12 grid gap-5">
-        <SocialButton icon={<GoogleIcon />} label="Log in with Google" />
-      </div>
-
-      <div className="my-10 text-center text-xl font-medium text-black/60 dark:text-white/50">
-        or
-      </div>
-
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      <form className="mt-10 space-y-5" onSubmit={handleSubmit}>
         <div className="flex flex-col gap-1">
           <FieldBox
             label="Email"

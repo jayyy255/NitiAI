@@ -4,8 +4,9 @@ import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Clock, AlertCircle, Trash2, Lock, Grip } from "lucide-react"
-import { moveTask, deleteTask } from "@/lib/plannerApi"
-import { useState, useEffect } from "react"
+import { moveTask, deleteTask, updateTask } from "@/lib/plannerApi"
+import { Fragment, useState, useEffect } from "react"
+import { toast } from "sonner"
 
 interface Task {
     id: string
@@ -15,6 +16,7 @@ interface Task {
     priority: 'low' | 'medium' | 'high' | 'critical'
     difficulty: 'beginner' | 'intermediate' | 'advanced'
     estimated_hours: number
+    actual_hours?: number
     milestone_title: string
     dependencies: any[]
     is_blocked: boolean
@@ -54,6 +56,17 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
         advanced: "bg-purple-500/20 text-purple-600",
     }
 
+    async function handleHours(task: Task, value: string) {
+        const hours = Math.max(0, Math.min(999, Math.round(Number(value) || 0)))
+        if (hours === (task.actual_hours || 0)) return
+        try {
+            await updateTask(task.id, { actual_hours: hours })
+            await onUpdate()
+        } catch {
+            toast.error("Could not save the hours.")
+        }
+    }
+
     function handleDragStart(e: React.DragEvent<HTMLDivElement>, task: Task) {
         if (task.is_blocked) {
             e.preventDefault()
@@ -88,38 +101,37 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
 
         setDragOverColumn(null)
 
-        if (!draggingTaskId) return
+        const id = draggingTaskId
+        setDraggingTaskId(null)
+        if (id) await changeStatus(id, newStatus)
+    }
 
-        const task = localTasks.find(t => t.id === draggingTaskId)
-        if (!task || task.status === newStatus) {
-            setDraggingTaskId(null)
-            return
-        }
+    async function changeStatus(taskId: string, newStatus: Task['status']) {
+        const task = localTasks.find(t => t.id === taskId)
+        if (!task || task.status === newStatus) return
 
         if (task.is_blocked && newStatus !== 'todo') {
-            alert("This task is blocked by dependencies. Please complete the prerequisite tasks first.")
-            setDraggingTaskId(null)
+            toast.error("Complete the prerequisite tasks first.")
             return
         }
 
         // OPTIMISTIC UPDATE: Update UI immediately
         setLocalTasks(prevTasks =>
             prevTasks.map(t =>
-                t.id === draggingTaskId ? { ...t, status: newStatus } : t
+                t.id === taskId ? { ...t, status: newStatus } : t
             )
         )
-        setDraggingTaskId(null)
 
         // Then sync with backend
-        setLoading(draggingTaskId)
+        setLoading(taskId)
         try {
-            await moveTask(draggingTaskId, newStatus)
+            await moveTask(taskId, newStatus)
             // Refresh from server to get accurate data
             await onUpdate()
         } catch (error: any) {
             // Revert optimistic update on error
             setLocalTasks(tasks)
-            alert(error.message || "Failed to move task")
+            toast.error(error.message || "Failed to move task")
         } finally {
             setLoading(null)
         }
@@ -139,12 +151,14 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
         } catch (error: any) {
             // Revert on error
             setLocalTasks(tasks)
-            alert(error.message || "Failed to delete task")
+            toast.error(error.message || "Failed to delete task")
         } finally {
             setLoading(null)
         }
     }
 
+    // TaskCard and Column are called as functions, not rendered as components: a component
+    // defined in here would be a new type on every render, and replacing its DOM cancels the drag.
     function TaskCard({ task }: { task: Task }) {
         const isDragging = draggingTaskId === task.id
         const isLoading = loading === task.id
@@ -185,7 +199,8 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
                             <Button
                                 variant="ghost"
                                 size="icon"
-                                className="h-6 w-6 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+                                className="h-6 w-6 flex-shrink-0 opacity-60 hover:opacity-100 focus-visible:opacity-100"
+                                aria-label={`Delete ${task.title}`}
                                 onClick={(e) => handleDelete(task.id, e)}
                                 disabled={isLoading}
                             >
@@ -217,17 +232,38 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
                         Milestone: {task.milestone_title}
                     </div>
 
-                    {task.dependencies && task.dependencies.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-3 pl-4 mb-2">
+                        <select
+                            aria-label={`Status of ${task.title}`}
+                            value={task.status}
+                            disabled={task.is_blocked || isLoading}
+                            onChange={(e) => changeStatus(task.id, e.target.value as Task['status'])}
+                            className="h-9 rounded-lg border border-border bg-background px-2 text-xs disabled:opacity-50"
+                        >
+                            <option value="todo">To do</option>
+                            <option value="in-progress">In progress</option>
+                            <option value="completed">Completed</option>
+                        </select>
+                        {task.status !== 'todo' && (
+                            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                Hours spent
+                                <input
+                                    key={task.actual_hours || 0}
+                                    type="number" min={0} max={999} defaultValue={task.actual_hours || 0}
+                                    onBlur={(e) => handleHours(task, e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                                    className="h-9 w-16 rounded-lg border border-border bg-background px-2 text-xs"
+                                />
+                            </label>
+                        )}
+                    </div>
+
+                    {task.is_blocked && task.dependencies?.length > 0 && (
                         <div className="pt-2 border-t border-border/40 pl-4">
                             <div className="flex items-center gap-1 text-xs text-amber-600">
                                 <AlertCircle className="w-3 h-3" />
-                                <span>{task.dependencies.length} prerequisite{task.dependencies.length > 1 ? 's' : ''} required</span>
+                                <span>First complete: {task.dependencies.filter(d => d.status !== 'completed').map(d => d.title).join(', ')}</span>
                             </div>
-                            {task.is_blocked && (
-                                <p className="text-xs text-muted-foreground mt-1">
-                                    Complete prerequisites first to unlock
-                                </p>
-                            )}
                         </div>
                     )}
                 </Card>
@@ -291,7 +327,7 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
                         </div>
                     ) : (
                         <div className="space-y-0">
-                            {tasks.map(task => <TaskCard key={task.id} task={task} />)}
+                            {tasks.map(task => <Fragment key={task.id}>{TaskCard({ task })}</Fragment>)}
                         </div>
                     )}
                 </div>
@@ -324,7 +360,7 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
                     <div>
                         <h4 className="font-semibold mb-1">How to use Kanban Board</h4>
                         <p className="text-sm text-muted-foreground">
-                            Drag and drop tasks between columns to update their status instantly.
+                            Drag tasks between columns, or use the status menu on each task.
                             Tasks with a lock icon are blocked by prerequisites and must wait.
                         </p>
                     </div>
@@ -333,27 +369,18 @@ export function TaskKanban({ tasks, onUpdate }: Props) {
 
             {/* Kanban Board */}
             <div className="flex gap-4 overflow-x-auto pb-4">
-                <Column
-                    title="To Do"
-                    tasks={todoTasks}
-                    status="todo"
-                    count={todoTasks.length}
-                    color="bg-blue-500/20 text-blue-600"
-                />
-                <Column
-                    title="In Progress"
-                    tasks={inProgressTasks}
-                    status="in-progress"
-                    count={inProgressTasks.length}
-                    color="bg-amber-500/20 text-amber-600"
-                />
-                <Column
-                    title="Completed"
-                    tasks={completedTasks}
-                    status="completed"
-                    count={completedTasks.length}
-                    color="bg-emerald-500/20 text-emerald-600"
-                />
+                {Column({
+                    title: "To Do", tasks: todoTasks, status: "todo",
+                    count: todoTasks.length, color: "bg-blue-500/20 text-blue-600",
+                })}
+                {Column({
+                    title: "In Progress", tasks: inProgressTasks, status: "in-progress",
+                    count: inProgressTasks.length, color: "bg-amber-500/20 text-amber-600",
+                })}
+                {Column({
+                    title: "Completed", tasks: completedTasks, status: "completed",
+                    count: completedTasks.length, color: "bg-emerald-500/20 text-emerald-600",
+                })}
             </div>
         </div>
     )
